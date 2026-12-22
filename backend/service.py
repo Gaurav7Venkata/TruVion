@@ -5,6 +5,8 @@ import numpy as np
 from inference.image_predictor import ImagePredictor
 
 from agent.orchestrator import run_image_agent
+from agent.video_orchestrator import run_video_agent
+from detection.ai_image_detector import AIImageDetector
 
 
 def interpret_fake_score(fake_score: float) -> str:
@@ -27,6 +29,11 @@ def create_image_predictor() -> ImagePredictor:
     )
 
 
+def create_ai_image_detector() -> AIImageDetector:
+    """Initialize the full-image AI-generation detector once for CPU inference."""
+    return AIImageDetector()
+
+
 def decode_image_bytes(image_bytes: bytes) -> Optional[np.ndarray]:
     """Decode raw uploaded image bytes into an RGB numpy array, or None if invalid."""
     if not image_bytes:
@@ -43,11 +50,30 @@ def analyze_image_rgb(
     img_rgb: np.ndarray,
     filename: str,
     image_bytes: Optional[bytes] = None,
+    ai_detector: Optional[AIImageDetector] = None,
 ) -> Dict[str, Any]:
-    """Run the agentic workflow coordinating forensics, detection, and evaluation."""
+    """Run the agentic workflow coordinating forensics, dual detectors, and evaluation."""
     return run_image_agent(
         predictor=predictor,
         img_rgb=img_rgb,
         filename=filename,
         image_bytes=image_bytes,
+        ai_detector=ai_detector,
+    )
+
+
+def analyze_video_bytes(
+    predictor: ImagePredictor,
+    video_bytes: bytes,
+    filename: str,
+    suffix: str = ".mp4",
+    ai_detector: Optional[AIImageDetector] = None,
+) -> Dict[str, Any]:
+    """Run the frame-based video agentic workflow."""
+    return run_video_agent(
+        predictor=predictor,
+        video_bytes=video_bytes,
+        filename=filename,
+        suffix=suffix,
+        ai_detector=ai_detector,
     )

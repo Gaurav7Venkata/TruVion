@@ -72,9 +72,14 @@ export function SettingsView() {
               <ul className="grid gap-1 text-xs sm:grid-cols-2">
                 <li className="flex items-center gap-2">
                   <span className={health.model_loaded ? 'size-1.5 rounded-full bg-success' : 'size-1.5 rounded-full bg-warning'} aria-hidden="true" />
-                  model_loaded: {health.model_loaded ? 'true' : 'false'}
+                  face_detector_loaded: {health.model_loaded ? 'true' : 'false'}
                 </li>
-                <li className="font-mono">model: {health.model} ({health.dataset})</li>
+                <li className="flex items-center gap-2">
+                  <span className={health.ai_detector_loaded ? 'size-1.5 rounded-full bg-success' : 'size-1.5 rounded-full bg-warning'} aria-hidden="true" />
+                  ai_detector_loaded: {health.ai_detector_loaded ? 'true' : 'false'}
+                </li>
+                <li className="font-mono">face_model: {health.model} ({health.dataset})</li>
+                {health.ai_detector_model && <li className="font-mono">ai_model: {health.ai_detector_model}</li>}
                 <li className="font-mono">device: {health.device}</li>
               </ul>
             </div>

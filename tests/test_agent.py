@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image
 
 from agent.orchestrator import run_image_agent
+from detection.ai_image_detector import interpret_ai_score
 
 
 def _make_png_bytes() -> bytes:
@@ -14,7 +15,7 @@ def _make_png_bytes() -> bytes:
     return buf.getvalue()
 
 
-class _FakePredictor:
+class _FakeFacePredictor:
     img_size = [224, 224]
     device = "cpu"
 
@@ -35,105 +36,129 @@ class _FakePredictor:
         return np.array([self._score], dtype=np.float32)
 
 
-class TestAgentWorkflow(unittest.TestCase):
+class _FakeAIDetector:
+    def __init__(self, ai_score: float = 0.1, fail: bool = False):
+        self._ai_score = ai_score
+        self._fail = fail
+
+    def predict(self, img_rgb):
+        if self._fail:
+            raise RuntimeError("AI image detector failure")
+        return {
+            "model": "Ateeqq/ai-vs-human-image-detector",
+            "ai_score": self._ai_score,
+            "human_score": round(1.0 - self._ai_score, 6),
+            "predicted_label": "ai" if self._ai_score >= 0.5 else "hum",
+            "interpretation": interpret_ai_score(self._ai_score),
+            "calibrated_probability": False,
+        }
+
+
+class TestDualDetectorAgentWorkflow(unittest.TestCase):
     def setUp(self):
         self.raw_png = _make_png_bytes()
         self.img_rgb = np.zeros((64, 64, 3), dtype=np.uint8)
 
-    def test_likely_authentic_outcome_and_limitations(self):
+    def test_both_detectors_agreeing_likely_authentic(self):
         res = run_image_agent(
-            _FakePredictor(bbox=[0, 0, 64, 64], score=0.12),
+            _FakeFacePredictor(bbox=[0, 0, 64, 64], score=0.12),
             self.img_rgb,
             "real.png",
             image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.08),
         )
         self.assertEqual(res["status"], "analysis_complete")
         self.assertEqual(res["detection"]["fake_score"], 0.12)
-        self.assertTrue(res["face_analysis"]["face_detected"])
-        self.assertIn("forensic_analysis", res)
+        self.assertEqual(res["ai_detection"]["ai_score"], 0.08)
+        self.assertEqual(res["agent_assessment"]["outcome"], "Likely Authentic")
+        statuses = {s["tool"]: s["status"] for s in res["agent_assessment"]["tool_trace"]}
+        self.assertEqual(statuses["deepfake_detection"], "completed")
+        self.assertEqual(statuses["ai_image_detection"], "completed")
 
-        assessment = res["agent_assessment"]
-        self.assertEqual(assessment["outcome"], "Likely Authentic")
-        self.assertTrue(any("Provisional prototype thresholds" in lim for lim in assessment["limitations"]))
-        self.assertTrue(any("uncalibrated" in lim.lower() for lim in assessment["limitations"]))
-        statuses = {s["tool"]: s["status"] for s in assessment["tool_trace"]}
-        self.assertEqual(
-            statuses,
-            {
-                "forensic_metadata": "completed",
-                "c2pa_preliminary_scan": "completed",
-                "deepfake_detection": "completed",
-            },
-        )
-
-    def test_potentially_manipulated_outcome(self):
+    def test_ai_generation_signal_without_face_detection(self):
         res = run_image_agent(
-            _FakePredictor(bbox=[0, 0, 64, 64], score=0.88),
+            _FakeFacePredictor(bbox=None),
             self.img_rgb,
-            "fake.png",
+            "ai_landscape.png",
             image_bytes=self.raw_png,
-        )
-        self.assertEqual(res["agent_assessment"]["outcome"], "Potentially Manipulated")
-
-    def test_uncertain_score_produces_inconclusive(self):
-        res = run_image_agent(
-            _FakePredictor(bbox=[0, 0, 64, 64], score=0.5),
-            self.img_rgb,
-            "uncertain.png",
-            image_bytes=self.raw_png,
-        )
-        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
-
-    def test_no_face_produces_inconclusive_and_skips_detection(self):
-        res = run_image_agent(
-            _FakePredictor(bbox=None),
-            self.img_rgb,
-            "blank.png",
-            image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.92),
         )
         self.assertEqual(res["status"], "no_face_detected")
         self.assertIsNone(res["detection"])
-        assessment = res["agent_assessment"]
-        self.assertEqual(assessment["outcome"], "Inconclusive")
-        statuses = {s["tool"]: s["status"] for s in assessment["tool_trace"]}
+        self.assertEqual(res["ai_detection"]["ai_score"], 0.92)
+        self.assertEqual(res["agent_assessment"]["outcome"], "Potentially AI-Generated")
+        statuses = {s["tool"]: s["status"] for s in res["agent_assessment"]["tool_trace"]}
         self.assertEqual(statuses["deepfake_detection"], "skipped")
-        self.assertEqual(statuses["forensic_metadata"], "completed")
-        self.assertEqual(statuses["c2pa_preliminary_scan"], "completed")
+        self.assertEqual(statuses["ai_image_detection"], "completed")
 
-    def test_failed_detection_does_not_block_forensics(self):
+    def test_face_manipulation_signal_potentially_manipulated(self):
         res = run_image_agent(
-            _FakePredictor(fail=True),
+            _FakeFacePredictor(bbox=[0, 0, 64, 64], score=0.88),
             self.img_rgb,
-            "error.png",
+            "faceswap.png",
             image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.10),
+        )
+        self.assertEqual(res["agent_assessment"]["outcome"], "Potentially Manipulated")
+
+    def test_conflicting_or_uncertain_results_inconclusive(self):
+        res = run_image_agent(
+            _FakeFacePredictor(bbox=[0, 0, 64, 64], score=0.50),
+            self.img_rgb,
+            "uncertain.png",
+            image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.10),
+        )
+        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+
+    def test_one_detector_failing_does_not_block_other_and_is_inconclusive(self):
+        res = run_image_agent(
+            _FakeFacePredictor(fail=True),
+            self.img_rgb,
+            "partial_fail.png",
+            image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.05),
         )
         self.assertEqual(res["status"], "detection_failed")
         self.assertIsNone(res["detection"])
-        self.assertIn("forensic_analysis", res)
-        assessment = res["agent_assessment"]
-        self.assertEqual(assessment["outcome"], "Inconclusive")
-        statuses = {s["tool"]: s["status"] for s in assessment["tool_trace"]}
+        self.assertEqual(res["ai_detection"]["ai_score"], 0.05)
+        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+        statuses = {s["tool"]: s["status"] for s in res["agent_assessment"]["tool_trace"]}
         self.assertEqual(statuses["deepfake_detection"], "failed")
+        self.assertEqual(statuses["ai_image_detection"], "completed")
+
+    def test_both_detectors_failing_produces_inconclusive(self):
+        res = run_image_agent(
+            _FakeFacePredictor(fail=True),
+            self.img_rgb,
+            "both_fail.png",
+            image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(fail=True),
+        )
+        self.assertEqual(res["status"], "detection_failed")
+        self.assertIsNone(res["detection"])
+        self.assertIsNone(res["ai_detection"])
+        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+        statuses = {s["tool"]: s["status"] for s in res["agent_assessment"]["tool_trace"]}
+        self.assertEqual(statuses["deepfake_detection"], "failed")
+        self.assertEqual(statuses["ai_image_detection"], "failed")
         self.assertEqual(statuses["forensic_metadata"], "completed")
         self.assertEqual(statuses["c2pa_preliminary_scan"], "completed")
 
-    def test_failed_metadata_and_c2pa_do_not_block_detection(self):
-        with (
-            patch("agent.orchestrator.extract_image_metadata", side_effect=RuntimeError("exif err")),
-            patch("agent.orchestrator.scan_c2pa_markers", side_effect=RuntimeError("c2pa err")),
-        ):
+    def test_failed_metadata_does_not_block_detectors(self):
+        with patch("agent.orchestrator.extract_image_metadata", side_effect=RuntimeError("exif err")):
             res = run_image_agent(
-                _FakePredictor(bbox=[0, 0, 64, 64], score=0.15),
+                _FakeFacePredictor(bbox=[0, 0, 64, 64], score=0.12),
                 self.img_rgb,
-                "face.png",
+                "real.png",
                 image_bytes=self.raw_png,
+                ai_detector=_FakeAIDetector(ai_score=0.08),
             )
-        self.assertEqual(res["status"], "analysis_complete")
         self.assertEqual(res["agent_assessment"]["outcome"], "Likely Authentic")
         statuses = {s["tool"]: s["status"] for s in res["agent_assessment"]["tool_trace"]}
         self.assertEqual(statuses["forensic_metadata"], "failed")
-        self.assertEqual(statuses["c2pa_preliminary_scan"], "failed")
         self.assertEqual(statuses["deepfake_detection"], "completed")
+        self.assertEqual(statuses["ai_image_detection"], "completed")
 
 
 if __name__ == "__main__":

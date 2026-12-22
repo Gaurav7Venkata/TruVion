@@ -67,7 +67,8 @@ function UploadForm() {
   const [submitting, setSubmitting] = useState(false)
 
   const liveAvailable = Boolean(settings.apiUrl) && settings.allowExternalProcessing
-  const nonImageInLiveMode = liveAvailable && validated !== null && validated.modality !== 'image'
+  const unsupportedInLiveMode =
+    liveAvailable && validated !== null && validated.modality !== 'image' && validated.modality !== 'video'
   const hashValid = trustedHash === '' || /^[a-f0-9]{64}$/i.test(trustedHash.trim())
 
   async function accept(file: File | undefined) {
@@ -90,7 +91,7 @@ function UploadForm() {
   }
 
   async function start() {
-    if (!validated || options.length === 0 || !hashValid || nonImageInLiveMode) return
+    if (!validated || options.length === 0 || !hashValid || unsupportedInLiveMode) return
     setError(null)
     setSubmitting(true)
     try {
@@ -112,7 +113,7 @@ function UploadForm() {
         title="Media file"
         description={
           liveAvailable
-            ? 'Live backend supports images only (JPG, PNG, WEBP, BMP) · up to 10 MB.'
+            ? 'Live backend supports images (JPG, PNG, WEBP, BMP · up to 10 MB) and sampled-frame videos (MP4, MOV, WEBM · up to 50 MB).'
             : `Images (JPG, PNG, WEBP), video (MP4, WEBM), audio (MP3, WAV) and PDF · up to ${formatBytes(MAX_FILE_BYTES)}`
         }
       >
@@ -193,13 +194,20 @@ function UploadForm() {
 
         <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium">{liveAvailable ? 'Live backend analysis' : 'Local browser analysis'}</span>
+            <span className="text-sm font-semibold">{liveAvailable ? 'LIVE MODE' : 'LOCAL MODE'}</span>
             <OriginBadge origin={liveAvailable ? 'external' : 'real'} />
           </div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p
+            className={cn(
+              'rounded-lg border p-3 text-xs leading-relaxed',
+              liveAvailable
+                ? 'border-lavender bg-lavender-soft text-foreground'
+                : 'border-warning/40 bg-warning/10 text-warning-foreground',
+            )}
+          >
             {liveAvailable
-              ? `Uploaded images are sent to ${settings.apiUrl} for MS-EffGCViT B0 deepfake detection, EXIF/C2PA forensics, and agent evaluation. Video live analysis is not yet supported.`
-              : 'Hashing, type validation, EXIF, and C2PA scanning run in your browser. Deepfake detection requires enabling live backend processing.'}
+              ? 'LIVE MODE — Your uploaded image or video (sampled frames) will be sent to the configured FastAPI backend for AI analysis.'
+              : 'LOCAL MODE — AI deepfake detection is unavailable. Only local file and metadata analysis will be performed.'}
           </p>
           {Boolean(settings.apiUrl) && (
             <div className="flex items-start gap-2.5 rounded-lg border border-border bg-secondary/40 p-3">
@@ -209,19 +217,19 @@ function UploadForm() {
                 onCheckedChange={(v) => settingsStore.set({ allowExternalProcessing: v === true })}
               />
               <Label htmlFor="allow-live-backend" className="flex flex-col items-start gap-0.5 text-xs font-normal leading-relaxed">
-                <span className="font-medium text-foreground">Send uploaded image to FastAPI backend</span>
-                <span className="text-muted-foreground">Also editable in Settings.</span>
+                <span className="font-medium text-foreground">Send uploaded media to FastAPI backend</span>
+                <span className="text-muted-foreground">Also editable in Settings ({settings.apiUrl}).</span>
               </Label>
             </div>
           )}
-          {nonImageInLiveMode && (
+          {unsupportedInLiveMode && (
             <p role="alert" className="text-xs text-destructive">
-              Live backend analysis currently supports images only (JPG, PNG, WEBP, BMP).
+              Live backend analysis currently supports images (JPG, PNG, WEBP, BMP) and videos (MP4, MOV, WEBM) only.
             </p>
           )}
-          <Button onClick={start} disabled={!validated || options.length === 0 || !hashValid || nonImageInLiveMode || submitting} className="h-10">
+          <Button onClick={start} disabled={!validated || options.length === 0 || !hashValid || unsupportedInLiveMode || submitting} className="h-10">
             {submitting && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-            Start investigation
+            {liveAvailable ? 'Start Live Investigation' : 'Run Local Analysis'}
           </Button>
         </div>
       </div>

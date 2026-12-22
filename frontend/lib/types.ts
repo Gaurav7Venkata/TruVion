@@ -17,6 +17,7 @@ export type AnalysisOption = 'detection' | 'source' | 'metadata' | 'provenance' 
 export type AgentId =
   | 'metadata'
   | 'detection'
+  | 'ai_detection'
   | 'provenance'
   | 'source'
   | 'cross'
@@ -108,11 +109,12 @@ export interface ScoreDimension {
 
 export interface Assessment {
   classification: Classification
-  backendOutcome?: 'Likely Authentic' | 'Potentially Manipulated' | 'Inconclusive'
+  backendOutcome?: 'Likely Authentic' | 'Potentially Manipulated' | 'Potentially AI-Generated' | 'Inconclusive'
   summary: string
   confidenceNote?: string
   dimensions: {
     aiLikelihood: ScoreDimension
+    aiGeneration?: ScoreDimension
     sourceMatch: ScoreDimension
     provenance: ScoreDimension
     metadata: ScoreDimension

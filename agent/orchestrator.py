@@ -23,10 +23,11 @@ def run_image_agent(
     img_rgb: np.ndarray,
     filename: str,
     image_bytes: Optional[bytes] = None,
+    ai_detector: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Coordinate forensic metadata, preliminary C2PA scanning, and deepfake detection
-    with independent error handling per tool and deterministic evidence evaluation.
+    Coordinate forensic metadata, preliminary C2PA scanning, face deepfake detection,
+    and full-image AI-generation detection with independent error handling per tool.
     """
     tool_trace: List[Dict[str, str]] = []
 
@@ -134,11 +135,35 @@ def run_image_agent(
             "detail": f"Detection error: {exc}",
         })
 
+    # 4. Full-image AI-generation detection (independent error handling)
+    ai_detection: Optional[Dict[str, Any]] = None
+    if ai_detector is None:
+        tool_trace.append({
+            "tool": "ai_image_detection",
+            "status": "skipped",
+            "detail": "Full-image AI-generation detector is not configured.",
+        })
+    else:
+        try:
+            ai_detection = ai_detector.predict(img_rgb)
+            tool_trace.append({
+                "tool": "ai_image_detection",
+                "status": "completed",
+                "detail": f"Ran {ai_detection['model']} on complete uncropped image.",
+            })
+        except Exception as exc:
+            tool_trace.append({
+                "tool": "ai_image_detection",
+                "status": "failed",
+                "detail": f"Full-image AI detection error: {exc}",
+            })
+
     agent_assessment = evaluate_evidence(
         detection=detection,
         face_analysis=face_analysis,
         forensic_analysis=forensic_analysis,
         tool_trace=tool_trace,
+        ai_detection=ai_detection,
     )
 
     result: Dict[str, Any] = {
@@ -146,6 +171,7 @@ def run_image_agent(
         "filename": filename,
         "status": status_str,
         "detection": detection,
+        "ai_detection": ai_detection,
         "face_analysis": face_analysis,
     }
     if message is not None:

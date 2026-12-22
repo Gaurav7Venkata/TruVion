@@ -1,10 +1,10 @@
 # Backend
 
-This folder contains the FastAPI backend service for **TruVion**, responsible for handling media uploads, request validation, and running the official DeepGuard `ImagePredictor` pipeline (`ms_eff_gcvit_b0`, `celeb_df_v2`) on CPU.
+This folder contains the FastAPI backend service for **TruVion**, responsible for handling media uploads, request validation, and running both `ImagePredictor` (`ms_eff_gcvit_b0`, `celeb_df_v2`) and `AIImageDetector` (`Ateeqq/ai-vs-human-image-detector`) on CPU.
 
 ## Files
 
-- `main.py` — FastAPI application, CORS configuration, startup model loading (`lifespan`), `/health`, and `/api/analyze/image`.
+- `main.py` — FastAPI application, CORS configuration, startup model loading (`lifespan`), `/health`, `/api/analyze/image`, and `/api/analyze/video`.
 - `service.py` — Model initialization, image decoding, and routing image analysis through `agent.orchestrator.run_image_agent` (producing `detection`, `face_analysis`, `forensic_analysis`, and `agent_assessment`).
 - `requirements.txt` — Backend web dependencies (`fastapi`, `uvicorn`, `python-multipart`).
 

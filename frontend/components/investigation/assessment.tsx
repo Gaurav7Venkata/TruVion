@@ -47,9 +47,15 @@ export function AssessmentHeader({ a }: { a: Assessment }) {
 }
 
 export function DimensionGrid({ a }: { a: Assessment }) {
+  const dims = Object.values(a.dimensions).filter((d): d is ScoreDimension => Boolean(d))
   return (
-    <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2 xl:grid-cols-5">
-      {Object.values(a.dimensions).map((d) => (
+    <div
+      className={cn(
+        'grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2',
+        dims.length > 5 ? 'xl:grid-cols-3' : 'xl:grid-cols-5',
+      )}
+    >
+      {dims.map((d) => (
         <Dimension key={d.label} d={d} />
       ))}
     </div>
