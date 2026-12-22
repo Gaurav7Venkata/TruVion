@@ -102,4 +102,9 @@ async def analyze_image(request: Request, file: UploadFile = File(...)):
             detail="Invalid or corrupted image file.",
         )
 
-    return analyze_image_rgb(predictor=predictor, img_rgb=img_rgb, filename=filename)
+    return analyze_image_rgb(
+        predictor=predictor,
+        img_rgb=img_rgb,
+        filename=filename,
+        image_bytes=image_bytes,
+    )

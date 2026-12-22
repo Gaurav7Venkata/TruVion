@@ -1,0 +1,423 @@
+'use client'
+
+import {
+  ACCEPTED_TYPES,
+  extensionOf,
+  readExif,
+  readMediaDimensions,
+  readPdfInfo,
+  sanitizeFilename,
+  scanForC2pa,
+  sha256Hex,
+  sniffType,
+} from './forensics'
+import { newInvestigationId } from './format'
+import { investigationStore } from './store'
+import type {
+  AgentId,
+  AgentRun,
+  AnalysisOption,
+  Assessment,
+  FileMetadata,
+  Finding,
+  Investigation,
+  Modality,
+} from './types'
+
+export const AGENTS: { id: AgentId; name: string; description: string }[] = [
+  { id: 'metadata', name: 'Metadata Agent', description: 'File identity, SHA-256, timestamps, device & encoding' },
+  { id: 'detection', name: 'Detection Agent', description: 'Model-based AI generation & manipulation indicators' },
+  { id: 'provenance', name: 'Provenance Agent', description: 'C2PA Content Credentials & signed edit history' },
+  { id: 'source', name: 'Source Discovery Agent', description: 'Similar content, earliest appearance, publishers' },
+  { id: 'cross', name: 'Cross-Verification Agent', description: 'Compares upload with references & trusted hashes' },
+  { id: 'credibility', name: 'Credibility Agent', description: 'Publisher reliability & independent corroboration' },
+  { id: 'report', name: 'Report Generation Agent', description: 'Aggregates findings into an evidence-backed report' },
+]
+
+export function initialAgents(): AgentRun[] {
+  return AGENTS.map((a) => ({
+    id: a.id,
+    name: a.name,
+    status: 'queued',
+    activity: 'Waiting for dependencies',
+    progress: 0,
+    findings: [],
+  }))
+}
+
+function wants(options: AnalysisOption[], id: AgentId) {
+  if (options.includes('full')) return true
+  const map: Partial<Record<AgentId, AnalysisOption>> = {
+    metadata: 'metadata',
+    detection: 'detection',
+    provenance: 'provenance',
+    source: 'source',
+    cross: 'cross',
+  }
+  if (id === 'metadata' || id === 'report') return true
+  if (id === 'credibility') return options.includes('source')
+  return options.includes(map[id]!)
+}
+
+function patchAgent(invId: string, agentId: AgentId, patch: Partial<AgentRun>) {
+  investigationStore.update(invId, (inv) => ({
+    ...inv,
+    agents: inv.agents.map((a) => (a.id === agentId ? { ...a, ...patch } : a)),
+  }))
+}
+
+function start(invId: string, id: AgentId, activity: string) {
+  patchAgent(invId, id, { status: 'running', activity, progress: 5, startedAt: Date.now() })
+}
+
+function complete(invId: string, id: AgentId, findings: Finding[], activity = 'Completed') {
+  patchAgent(invId, id, { status: 'completed', activity, progress: 100, findings, finishedAt: Date.now() })
+}
+
+function skip(invId: string, id: AgentId, reason: string, findings: Finding[] = []) {
+  patchAgent(invId, id, {
+    status: 'skipped',
+    activity: reason,
+    progress: 100,
+    findings,
+    startedAt: Date.now(),
+    finishedAt: Date.now(),
+  })
+}
+
+export interface ValidatedFile {
+  file: File
+  detectedType: string
+  modality: Modality
+  extensionMatches: boolean
+}
+
+/** Validates a file by its actual content. Throws a user-facing message on rejection. */
+export async function validateFile(file: File, maxBytes: number): Promise<ValidatedFile> {
+  if (file.size === 0) throw new Error('The file is empty.')
+  if (file.size > maxBytes) throw new Error(`File exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB limit.`)
+  const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer())
+  const detected = sniffType(head)
+  if (!detected || !ACCEPTED_TYPES[detected]) {
+    throw new Error('Unsupported or unrecognised file content. Truvion validates the bytes, not just the extension.')
+  }
+  const ext = extensionOf(file.name)
+  return {
+    file,
+    detectedType: detected,
+    modality: ACCEPTED_TYPES[detected].modality,
+    extensionMatches: ACCEPTED_TYPES[detected].ext.includes(ext),
+  }
+}
+
+function createInvestigation(v: ValidatedFile, options: AnalysisOption[], mode: Investigation['mode'], trustedHash?: string): Investigation {
+  return {
+    id: newInvestigationId(),
+    mode,
+    filename: sanitizeFilename(v.file.name),
+    modality: v.modality,
+    mimeType: v.detectedType,
+    size: v.file.size,
+    createdAt: Date.now(),
+    status: 'running',
+    options,
+    agents: initialAgents(),
+    sources: [],
+    previewUrl: URL.createObjectURL(v.file),
+    trustedHash: trustedHash?.trim().toLowerCase() || undefined,
+  }
+}
+
+const NOT_CONNECTED =
+  'Not configured in local mode. Connect the Truvion backend in Settings to enable Live Analysis.'
+
+/**
+ * Local Analysis: runs every agent that can execute honestly in the browser.
+ * Agents that need models or search providers are marked "skipped" with the
+ * reason — never with invented results.
+ */
+export async function runLocalInvestigation(v: ValidatedFile, options: AnalysisOption[], trustedHash?: string) {
+  const inv = createInvestigation(v, options, 'local', trustedHash)
+  investigationStore.upsert(inv)
+  void executeLocal(inv.id, v, options)
+  return inv.id
+}
+
+async function executeLocal(id: string, v: ValidatedFile, options: AnalysisOption[]) {
+  try {
+    // 1. Metadata agent (also performs content validation) — always runs
+    start(id, 'metadata', 'Reading file bytes')
+    const buffer = await v.file.arrayBuffer()
+    const bytes = new Uint8Array(buffer)
+    patchAgent(id, 'metadata', { activity: 'Computing SHA-256 fingerprint', progress: 35 })
+    const sha256 = await sha256Hex(buffer)
+    patchAgent(id, 'metadata', { activity: 'Extracting media properties', progress: 65 })
+    const dims = await readMediaDimensions(v.file, v.modality)
+    const exif = v.detectedType === 'image/jpeg' ? readExif(bytes) : {}
+    const pdf = v.detectedType === 'application/pdf' ? readPdfInfo(bytes) : {}
+
+    const device = [exif.Make, exif.Model].filter(Boolean).join(' ') || undefined
+    const creationTime = exif.DateTimeOriginal ?? exif.DateTime ?? pdf.CreationDate
+    const encoding = exif.Software ?? pdf.Producer ?? pdf.Creator ?? ACCEPTED_TYPES[v.detectedType].label
+
+    const inv0 = investigationStore.get(id)!
+    const metadata: FileMetadata = {
+      filename: inv0.filename,
+      declaredMime: v.file.type || 'unknown',
+      detectedType: v.detectedType,
+      extensionMatchesContent: v.extensionMatches,
+      size: v.file.size,
+      sha256,
+      ...dims,
+      lastModified: v.file.lastModified,
+      creationTime,
+      device,
+      encoding,
+      c2pa: { status: 'not-checked', detail: 'Provenance agent did not run.' },
+      trustedHashMatch: inv0.trustedHash ? inv0.trustedHash === sha256 : null,
+    }
+
+    const metaFindings: Finding[] = [
+      { label: 'SHA-256', value: sha256, origin: 'real', severity: 'info' },
+      {
+        label: 'Content type',
+        value: `${ACCEPTED_TYPES[v.detectedType].label} (identified from magic bytes)`,
+        origin: 'real',
+        severity: 'ok',
+      },
+      v.extensionMatches
+        ? { label: 'Extension check', value: 'File extension matches actual content', origin: 'real', severity: 'ok' }
+        : {
+            label: 'Extension check',
+            value: 'File extension does not match the detected content type',
+            origin: 'real',
+            severity: 'warning',
+          },
+      device
+        ? { label: 'Capture device', value: device, origin: 'real', severity: 'info' }
+        : {
+            label: 'Capture device',
+            value: 'Not present. Missing metadata is common after re-encoding and is not evidence of manipulation.',
+            origin: 'real',
+            severity: 'info',
+          },
+    ]
+    if (exif.Software) {
+      metaFindings.push({
+        label: 'Editing software tag',
+        value: `"${exif.Software}" recorded in EXIF — the file was processed by software after capture`,
+        origin: 'real',
+        severity: 'warning',
+      })
+    }
+    if (dims.width) metaFindings.push({ label: 'Dimensions', value: `${dims.width} × ${dims.height}px`, origin: 'real' })
+    if (dims.duration) metaFindings.push({ label: 'Duration', value: `${dims.duration.toFixed(2)} s`, origin: 'real' })
+
+    investigationStore.update(id, (inv) => ({ ...inv, metadata }))
+    complete(id, 'metadata', metaFindings, 'Metadata extracted')
+
+    // 2. Independent agents run in parallel
+    await Promise.all([
+      (async () => {
+        if (!wants(options, 'detection')) return skip(id, 'detection', 'Not selected for this investigation')
+        skip(id, 'detection', NOT_CONNECTED, [
+          {
+            label: 'Model assessment',
+            value: 'No detection model is connected, so no AI-generation likelihood was produced.',
+            origin: 'not-configured',
+            severity: 'info',
+          },
+        ])
+      })(),
+      (async () => {
+        if (!wants(options, 'provenance')) return skip(id, 'provenance', 'Not selected for this investigation')
+        start(id, 'provenance', 'Scanning for C2PA JUMBF manifest store')
+        const c2pa = scanForC2pa(bytes)
+        investigationStore.update(id, (inv) => ({ ...inv, metadata: inv.metadata && { ...inv.metadata, c2pa } }))
+        complete(id, 'provenance', [
+          {
+            label: 'C2PA Content Credentials',
+            value: c2pa.detail,
+            origin: 'real',
+            severity: c2pa.status === 'manifest-detected' ? 'ok' : 'info',
+          },
+        ])
+      })(),
+      (async () => {
+        if (!wants(options, 'source')) return skip(id, 'source', 'Not selected for this investigation')
+        skip(id, 'source', NOT_CONNECTED, [
+          {
+            label: 'Source discovery',
+            value: 'No search provider is configured. No matching source discovered.',
+            origin: 'not-configured',
+          },
+        ])
+      })(),
+    ])
+
+    // 3. Cross verification — trusted hash comparison is real and local
+    const current = investigationStore.get(id)!
+    if (!wants(options, 'cross')) {
+      skip(id, 'cross', 'Not selected for this investigation')
+    } else if (current.trustedHash) {
+      start(id, 'cross', 'Comparing SHA-256 with trusted reference hash')
+      const match = current.trustedHash === sha256
+      complete(id, 'cross', [
+        {
+          label: 'Trusted hash comparison',
+          value: match
+            ? 'Byte-identical to the supplied trusted reference. This proves file identity, not that the reference itself is authentic.'
+            : 'Does not match the supplied trusted reference hash. The file differs from the reference by at least one byte.',
+          origin: 'real',
+          severity: match ? 'ok' : 'warning',
+        },
+      ])
+    } else {
+      skip(id, 'cross', 'No reference sources or trusted hash available to compare against')
+    }
+
+    // 4. Credibility depends on discovered sources
+    if (wants(options, 'credibility')) skip(id, 'credibility', 'No discovered sources to evaluate')
+    else skip(id, 'credibility', 'Not selected for this investigation')
+
+    // 5. Report generation
+    start(id, 'report', 'Aggregating agent findings')
+    const final = investigationStore.get(id)!
+    const assessment = buildLocalAssessment(final)
+    investigationStore.update(id, (inv) => ({ ...inv, assessment, status: 'completed' }))
+    complete(id, 'report', [{ label: 'Final classification', value: assessment.classification, origin: 'real' }], 'Report ready')
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error'
+    investigationStore.update(id, (inv) => ({
+      ...inv,
+      status: 'failed',
+      agents: inv.agents.map((a) =>
+        a.status === 'running' || a.status === 'queued' ? { ...a, status: 'failed', error: message, activity: 'Failed' } : a,
+      ),
+    }))
+  }
+}
+
+function buildLocalAssessment(inv: Investigation): Assessment {
+  const m = inv.metadata!
+  const hashMatch = m.trustedHashMatch
+  const classification = hashMatch === true ? 'LIKELY AUTHENTIC' : 'INCONCLUSIVE'
+  const observations: string[] = []
+  if (!m.extensionMatchesContent) observations.push('Extension does not match content type')
+  if (!m.device) observations.push('No capture-device metadata')
+  return {
+    classification,
+    summary:
+      hashMatch === true
+        ? 'The file is byte-identical to the trusted reference you supplied. No model-based detection or source discovery was performed in local mode.'
+        : 'Local analysis verified file identity and inspected metadata and embedded credentials. Without a connected detection model or search provider there is not enough evidence to classify authenticity.',
+    dimensions: {
+      aiLikelihood: {
+        label: 'AI manipulation likelihood',
+        value: null,
+        display: 'Not assessed',
+        note: 'No detection model connected.',
+        origin: 'not-configured',
+      },
+      sourceMatch: {
+        label: 'Source match confidence',
+        value: null,
+        display: 'No source discovered',
+        note: 'No search provider configured.',
+        origin: 'not-configured',
+      },
+      provenance: {
+        label: 'Provenance status',
+        value: null,
+        display:
+          m.c2pa.status === 'manifest-detected'
+            ? 'Manifest present (unverified)'
+            : m.c2pa.status === 'not-found'
+              ? 'No credentials'
+              : 'Not checked',
+        note: m.c2pa.detail,
+        origin: m.c2pa.status === 'not-checked' ? 'not-configured' : 'real',
+      },
+      metadata: {
+        label: 'Metadata observations',
+        value: null,
+        display: observations.length ? `${observations.length} observation(s)` : 'No inconsistencies found',
+        note: observations.join('; ') || 'Content type and extension agree.',
+        origin: 'real',
+      },
+      credibility: {
+        label: 'Source credibility',
+        value: null,
+        display: 'Not assessed',
+        note: 'No sources to evaluate.',
+        origin: 'not-configured',
+      },
+    },
+    evidence: [
+      `SHA-256 fingerprint ${m.sha256.slice(0, 16)}… computed from the uploaded bytes`,
+      `Content identified as ${m.detectedType} from magic bytes`,
+      ...(hashMatch === true ? ['Hash matches supplied trusted reference'] : []),
+      ...(hashMatch === false ? ['Hash differs from supplied trusted reference'] : []),
+    ],
+    conflicts: hashMatch === false ? ['The file does not match the trusted reference hash provided.'] : [],
+    unresolved: [
+      'Was this content AI-generated or manipulated? (requires a detection model)',
+      'Where did this content first appear? (requires a search provider)',
+    ],
+    nextSteps: [
+      'Connect the Truvion backend in Settings and re-run as Live Analysis.',
+      'Request the original file or a trusted hash from the claimed publisher.',
+      'Ask the publisher whether Content Credentials (C2PA) are available.',
+    ],
+    methodology:
+      'Each dimension is reported separately. Truvion does not merge unrelated measurements into one probability. Classification is only raised above INCONCLUSIVE when verifiable evidence supports it.',
+  }
+}
+
+/* ---------------------------- Live (backend) mode --------------------------- */
+
+export async function runLiveInvestigation(
+  v: ValidatedFile,
+  options: AnalysisOption[],
+  apiUrl: string,
+  trustedHash?: string,
+) {
+  const base = apiUrl.replace(/\/$/, '')
+  const form = new FormData()
+  form.append('file', v.file)
+  form.append('options', options.join(','))
+  if (trustedHash) form.append('trustedHash', trustedHash)
+  const res = await fetch(`${base}/api/investigations`, { method: 'POST', body: form })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body.message ?? `Backend rejected the upload (${res.status}).`)
+  }
+  const created = (await res.json()) as { id: string }
+  const inv = { ...createInvestigation(v, options, 'live', trustedHash), id: created.id }
+  investigationStore.upsert(inv)
+  void pollLive(base, created.id)
+  return created.id
+}
+
+async function pollLive(base: string, id: string) {
+  for (let attempt = 0; attempt < 600; attempt++) {
+    try {
+      const res = await fetch(`${base}/api/investigations/${id}`)
+      if (res.ok) {
+        const remote = (await res.json()) as Partial<Investigation>
+        investigationStore.update(id, (inv) => ({ ...inv, ...remote, previewUrl: inv.previewUrl, mode: 'live' }))
+        if (remote.status === 'completed' || remote.status === 'failed') return
+      }
+    } catch {
+      // transient network error — keep polling
+    }
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+}
+
+export async function checkBackend(apiUrl: string) {
+  const base = apiUrl.replace(/\/$/, '')
+  const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(4000) })
+  if (!res.ok) throw new Error(`Backend responded with ${res.status}`)
+  return (await res.json()) as { status: string; integrations: Record<string, boolean> }
+}

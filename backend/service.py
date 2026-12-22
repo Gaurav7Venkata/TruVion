@@ -5,6 +5,8 @@ import numpy as np
 from deepguard.data import get_test_transforms
 from inference.image_predictor import ImagePredictor
 
+from forensic_tools.analyzer import analyze_image_forensics
+
 
 def interpret_fake_score(fake_score: float) -> str:
     """Map an uncalibrated [0, 1] fake score to a descriptive signal label."""
@@ -41,11 +43,16 @@ def analyze_image_rgb(
     predictor: ImagePredictor,
     img_rgb: np.ndarray,
     filename: str,
+    image_bytes: Optional[bytes] = None,
 ) -> Dict[str, Any]:
-    """Run face detection, cropping, and MS-EffGCViT B0 inference on an RGB image."""
+    """Run face detection, cropping, MS-EffGCViT B0 inference, and forensic analysis."""
+    forensic_analysis = (
+        analyze_image_forensics(image_bytes) if image_bytes is not None else None
+    )
+
     bbox = predictor._get_face_bbox(img_rgb)
     if bbox is None:
-        return {
+        result: Dict[str, Any] = {
             "success": True,
             "filename": filename,
             "status": "no_face_detected",
@@ -56,10 +63,13 @@ def analyze_image_rgb(
             },
             "message": "No detectable face found in the image. Deepfake classification was skipped.",
         }
+        if forensic_analysis is not None:
+            result["forensic_analysis"] = forensic_analysis
+        return result
 
     cropped_face = predictor._crop_face(img_rgb, bbox)
     if cropped_face is None:
-        return {
+        result = {
             "success": True,
             "filename": filename,
             "status": "no_face_detected",
@@ -70,12 +80,15 @@ def analyze_image_rgb(
             },
             "message": "Face region could not be cropped cleanly. Deepfake classification was skipped.",
         }
+        if forensic_analysis is not None:
+            result["forensic_analysis"] = forensic_analysis
+        return result
 
     transforms = get_test_transforms(img_size=predictor.img_size, tta_hflip=0.0)
     tensor = transforms(image=cropped_face)["image"].unsqueeze(0).to(predictor.device)
     fake_score = float(predictor._forward(tensor)[0])
 
-    return {
+    result = {
         "success": True,
         "filename": filename,
         "status": "analysis_complete",
@@ -90,3 +103,6 @@ def analyze_image_rgb(
             "face_count": 1,
         },
     }
+    if forensic_analysis is not None:
+        result["forensic_analysis"] = forensic_analysis
+    return result
