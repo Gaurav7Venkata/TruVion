@@ -2,10 +2,9 @@ from typing import Any, Dict, Optional
 
 import cv2
 import numpy as np
-from deepguard.data import get_test_transforms
 from inference.image_predictor import ImagePredictor
 
-from forensic_tools.analyzer import analyze_image_forensics
+from agent.orchestrator import run_image_agent
 
 
 def interpret_fake_score(fake_score: float) -> str:
@@ -45,64 +44,10 @@ def analyze_image_rgb(
     filename: str,
     image_bytes: Optional[bytes] = None,
 ) -> Dict[str, Any]:
-    """Run face detection, cropping, MS-EffGCViT B0 inference, and forensic analysis."""
-    forensic_analysis = (
-        analyze_image_forensics(image_bytes) if image_bytes is not None else None
+    """Run the agentic workflow coordinating forensics, detection, and evaluation."""
+    return run_image_agent(
+        predictor=predictor,
+        img_rgb=img_rgb,
+        filename=filename,
+        image_bytes=image_bytes,
     )
-
-    bbox = predictor._get_face_bbox(img_rgb)
-    if bbox is None:
-        result: Dict[str, Any] = {
-            "success": True,
-            "filename": filename,
-            "status": "no_face_detected",
-            "detection": None,
-            "face_analysis": {
-                "face_detected": False,
-                "face_count": 0,
-            },
-            "message": "No detectable face found in the image. Deepfake classification was skipped.",
-        }
-        if forensic_analysis is not None:
-            result["forensic_analysis"] = forensic_analysis
-        return result
-
-    cropped_face = predictor._crop_face(img_rgb, bbox)
-    if cropped_face is None:
-        result = {
-            "success": True,
-            "filename": filename,
-            "status": "no_face_detected",
-            "detection": None,
-            "face_analysis": {
-                "face_detected": False,
-                "face_count": 0,
-            },
-            "message": "Face region could not be cropped cleanly. Deepfake classification was skipped.",
-        }
-        if forensic_analysis is not None:
-            result["forensic_analysis"] = forensic_analysis
-        return result
-
-    transforms = get_test_transforms(img_size=predictor.img_size, tta_hflip=0.0)
-    tensor = transforms(image=cropped_face)["image"].unsqueeze(0).to(predictor.device)
-    fake_score = float(predictor._forward(tensor)[0])
-
-    result = {
-        "success": True,
-        "filename": filename,
-        "status": "analysis_complete",
-        "detection": {
-            "model": "MS-EffGCViT B0",
-            "fake_score": round(fake_score, 6),
-            "interpretation": interpret_fake_score(fake_score),
-            "calibrated_probability": False,
-        },
-        "face_analysis": {
-            "face_detected": True,
-            "face_count": 1,
-        },
-    }
-    if forensic_analysis is not None:
-        result["forensic_analysis"] = forensic_analysis
-    return result

@@ -5,7 +5,7 @@ This folder contains the FastAPI backend service for **TruVion**, responsible fo
 ## Files
 
 - `main.py` — FastAPI application, CORS configuration, startup model loading (`lifespan`), `/health`, and `/api/analyze/image`.
-- `service.py` — Model initialization, image decoding, official `ImagePredictor` inference, and integration with `forensic_tools.analyze_image_forensics`.
+- `service.py` — Model initialization, image decoding, and routing image analysis through `agent.orchestrator.run_image_agent` (producing `detection`, `face_analysis`, `forensic_analysis`, and `agent_assessment`).
 - `requirements.txt` — Backend web dependencies (`fastapi`, `uvicorn`, `python-multipart`).
 
 ## Starting the Server
