@@ -376,48 +376,290 @@ function buildLocalAssessment(inv: Investigation): Assessment {
 
 /* ---------------------------- Live (backend) mode --------------------------- */
 
+export interface BackendHealth {
+  status: string
+  model_loaded: boolean
+  model: string
+  dataset: string
+  device: string
+}
+
+interface BackendAnalyzeResponse {
+  success: boolean
+  filename: string
+  status: 'analysis_complete' | 'no_face_detected' | 'detection_failed'
+  message?: string
+  detection: {
+    model: string
+    fake_score: number
+    interpretation: string
+    calibrated_probability: boolean
+  } | null
+  face_analysis: {
+    face_detected: boolean
+    face_count: number
+  }
+  forensic_analysis?: {
+    metadata?: {
+      sha256: string
+      format: string | null
+      width: number | null
+      height: number | null
+      mode: string | null
+      exif_present: boolean
+      camera: { make: string | null; model: string | null }
+      timestamps: {
+        datetime_original: string | null
+        datetime_digitized: string | null
+        datetime: string | null
+      }
+      software: string | null
+      gps_present: boolean
+      observations: string[]
+    } | null
+    c2pa?: {
+      status: 'not-found' | 'manifest-detected' | 'verified' | 'invalid'
+      preliminary_scan_only: boolean
+      cryptographic_verification: boolean
+      detail: string
+    } | null
+  }
+  agent_assessment: {
+    outcome: 'Likely Authentic' | 'Potentially Manipulated' | 'Inconclusive'
+    summary: string
+    confidence_note: string
+    evidence: string[]
+    limitations: string[]
+    unresolved: string[]
+    tool_trace: Array<{
+      tool: string
+      status: 'completed' | 'skipped' | 'failed'
+      detail: string
+    }>
+  }
+}
+
+const TOOL_LABELS: Record<string, { id: AgentId; name: string }> = {
+  forensic_metadata: { id: 'metadata', name: 'Metadata Agent' },
+  c2pa_preliminary_scan: { id: 'provenance', name: 'Provenance Agent' },
+  deepfake_detection: { id: 'detection', name: 'Detection Agent' },
+}
+
+function mapBackendOutcome(
+  outcome: BackendAnalyzeResponse['agent_assessment']['outcome'],
+): Assessment['classification'] {
+  if (outcome === 'Likely Authentic') return 'LIKELY AUTHENTIC'
+  if (outcome === 'Potentially Manipulated') return 'SUSPICIOUS'
+  return 'INCONCLUSIVE'
+}
+
 export async function runLiveInvestigation(
   v: ValidatedFile,
   options: AnalysisOption[],
   apiUrl: string,
   trustedHash?: string,
 ) {
+  if (v.modality !== 'image') {
+    throw new Error('Live backend analysis currently supports images only (JPG, PNG, WEBP, BMP).')
+  }
+
   const base = apiUrl.replace(/\/$/, '')
   const form = new FormData()
   form.append('file', v.file)
-  form.append('options', options.join(','))
-  if (trustedHash) form.append('trustedHash', trustedHash)
-  const res = await fetch(`${base}/api/investigations`, { method: 'POST', body: form })
+
+  let res: Response
+  try {
+    res = await fetch(`${base}/api/analyze/image`, { method: 'POST', body: form })
+  } catch {
+    throw new Error('Could not reach the TruVion backend. Verify the FastAPI server is running.')
+  }
+
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw new Error(body.message ?? `Backend rejected the upload (${res.status}).`)
+    const body = (await res.json().catch(() => ({}))) as { detail?: unknown; message?: unknown }
+    const msg =
+      typeof body.detail === 'string'
+        ? body.detail
+        : typeof body.message === 'string'
+          ? body.message
+          : `Backend rejected the image upload (HTTP ${res.status}).`
+    throw new Error(msg)
   }
-  const created = (await res.json()) as { id: string }
-  const inv = { ...createInvestigation(v, options, 'live', trustedHash), id: created.id }
-  investigationStore.upsert(inv)
-  void pollLive(base, created.id)
-  return created.id
-}
 
-async function pollLive(base: string, id: string) {
-  for (let attempt = 0; attempt < 600; attempt++) {
-    try {
-      const res = await fetch(`${base}/api/investigations/${id}`)
-      if (res.ok) {
-        const remote = (await res.json()) as Partial<Investigation>
-        investigationStore.update(id, (inv) => ({ ...inv, ...remote, previewUrl: inv.previewUrl, mode: 'live' }))
-        if (remote.status === 'completed' || remote.status === 'failed') return
+  const data = (await res.json()) as BackendAnalyzeResponse
+  const now = Date.now()
+  const inv = createInvestigation(v, options, 'live', trustedHash)
+
+  const meta = data.forensic_analysis?.metadata ?? null
+  const c2pa = data.forensic_analysis?.c2pa ?? null
+  const sha = meta?.sha256 ?? ''
+  const normTrusted = trustedHash?.trim().toLowerCase()
+  const hashMatch = normTrusted && sha ? normTrusted === sha : null
+
+  const cameraDesc = [meta?.camera?.make, meta?.camera?.model].filter(Boolean).join(' ')
+  const fileMetadata: FileMetadata = {
+    filename: inv.filename,
+    declaredMime: v.file.type || 'unknown',
+    detectedType: v.detectedType,
+    extensionMatchesContent: v.extensionMatches,
+    size: v.file.size,
+    sha256: sha,
+    width: meta?.width ?? undefined,
+    height: meta?.height ?? undefined,
+    lastModified: v.file.lastModified || undefined,
+    creationTime: meta?.timestamps?.datetime_original ?? meta?.timestamps?.datetime ?? undefined,
+    device: cameraDesc || undefined,
+    software: meta?.software ?? undefined,
+    exifPresent: meta?.exif_present,
+    gpsPresent: meta?.gps_present,
+    observations: meta?.observations,
+    c2pa: c2pa
+      ? { status: c2pa.status, detail: c2pa.detail }
+      : { status: 'not-checked', detail: 'Preliminary C2PA scan did not complete.' },
+    trustedHashMatch: hashMatch,
+  }
+
+  const agents: AgentRun[] = data.agent_assessment.tool_trace.map((step) => {
+    const mapped = TOOL_LABELS[step.tool] ?? { id: 'report' as AgentId, name: step.tool }
+    const findings: Finding[] = []
+    if (step.tool === 'forensic_metadata' && meta) {
+      findings.push({ label: 'SHA-256', value: meta.sha256, origin: 'real', severity: 'ok' })
+      if (meta.width && meta.height) {
+        findings.push({ label: 'Dimensions', value: `${meta.width} × ${meta.height}`, origin: 'real', severity: 'info' })
       }
-    } catch {
-      // transient network error — keep polling
+      findings.push({
+        label: 'EXIF metadata',
+        value: meta.exif_present ? 'Present' : 'Not present (neutral)',
+        origin: 'real',
+        severity: 'info',
+      })
+      if (meta.software) {
+        findings.push({ label: 'Software tag', value: meta.software, origin: 'real', severity: 'info' })
+      }
+    } else if (step.tool === 'c2pa_preliminary_scan' && c2pa) {
+      findings.push({
+        label: 'C2PA preliminary scan',
+        value: `${c2pa.status} (cryptographic verification: ${c2pa.cryptographic_verification ? 'yes' : 'not implemented'})`,
+        origin: 'real',
+        severity: 'info',
+      })
+    } else if (step.tool === 'deepfake_detection') {
+      findings.push({
+        label: 'Face detection',
+        value: data.face_analysis.face_detected
+          ? `Detected ${data.face_analysis.face_count} primary face`
+          : 'No detectable face found',
+        origin: 'external',
+        severity: data.face_analysis.face_detected ? 'ok' : 'warning',
+      })
+      if (data.detection) {
+        findings.push({
+          label: 'Model fake score',
+          value: `${data.detection.fake_score.toFixed(6)} (${data.detection.interpretation}, uncalibrated)`,
+          origin: 'external',
+          severity:
+            data.detection.fake_score >= 0.7
+              ? 'warning'
+              : data.detection.fake_score <= 0.3
+                ? 'ok'
+                : 'info',
+        })
+      }
     }
-    await new Promise((r) => setTimeout(r, 1000))
+    return {
+      id: mapped.id,
+      name: mapped.name,
+      status: step.status,
+      activity: step.detail,
+      progress: 100,
+      findings,
+      model: step.tool === 'deepfake_detection' ? data.detection?.model ?? 'MS-EffGCViT B0' : undefined,
+      startedAt: now,
+      finishedAt: now,
+      error: step.status === 'failed' ? step.detail : undefined,
+    }
+  })
+
+  const detection = data.detection
+  const assessment: Assessment = {
+    classification: mapBackendOutcome(data.agent_assessment.outcome),
+    backendOutcome: data.agent_assessment.outcome,
+    summary: data.agent_assessment.summary,
+    confidenceNote: data.agent_assessment.confidence_note,
+    dimensions: {
+      aiLikelihood: detection
+        ? {
+            label: 'Model fake score',
+            value: detection.fake_score,
+            display: detection.fake_score.toFixed(4),
+            note: `${detection.model} · ${detection.interpretation} (uncalibrated score, not a calibrated probability).`,
+            origin: 'external',
+          }
+        : {
+            label: 'Model fake score',
+            value: null,
+            display: data.face_analysis.face_detected ? 'Unavailable' : 'Skipped (no face)',
+            note: data.message ?? 'Deepfake classification did not run.',
+            origin: 'not-configured',
+          },
+      sourceMatch: {
+        label: 'Source discovery',
+        value: null,
+        display: 'Not connected',
+        note: 'External source discovery is not connected in this version.',
+        origin: 'not-configured',
+      },
+      provenance: {
+        label: 'C2PA preliminary scan',
+        value: null,
+        display: c2pa?.status === 'manifest-detected' ? 'Marker detected (unverified)' : 'No markers found',
+        note: c2pa?.detail ?? 'Preliminary C2PA scan did not complete.',
+        origin: c2pa ? 'real' : 'not-configured',
+      },
+      metadata: {
+        label: 'Metadata & EXIF',
+        value: null,
+        display: meta ? (meta.exif_present ? 'EXIF recorded' : 'No EXIF metadata') : 'Unavailable',
+        note: meta?.observations?.[0] ?? 'Metadata extraction did not complete.',
+        origin: meta ? 'real' : 'not-configured',
+      },
+      credibility: {
+        label: 'Source credibility',
+        value: null,
+        display: 'Not connected',
+        note: 'No external sources to evaluate.',
+        origin: 'not-configured',
+      },
+    },
+    evidence: data.agent_assessment.evidence,
+    limitations: data.agent_assessment.limitations,
+    conflicts: hashMatch === false ? ['The file does not match the supplied trusted SHA-256 hash.'] : [],
+    unresolved: data.agent_assessment.unresolved,
+    nextSteps: [
+      'Review the model score alongside the provisional threshold and calibration limitations.',
+      'Request original Content Credentials (C2PA) or a trusted hash if provenance is required.',
+    ],
+    methodology:
+      'TruVion combines deepfake detection, SHA-256/EXIF metadata extraction, and preliminary C2PA marker scanning through a deterministic evaluator. Unavailable signals are never treated as proof of manipulation.',
   }
+
+  investigationStore.upsert({
+    ...inv,
+    status: 'completed',
+    metadata: fileMetadata,
+    agents,
+    assessment,
+  })
+  return inv.id
 }
 
-export async function checkBackend(apiUrl: string) {
+export async function checkBackend(apiUrl: string): Promise<BackendHealth> {
   const base = apiUrl.replace(/\/$/, '')
-  const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(4000) })
-  if (!res.ok) throw new Error(`Backend responded with ${res.status}`)
-  return (await res.json()) as { status: string; integrations: Record<string, boolean> }
+  let res: Response
+  try {
+    res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(4000) })
+  } catch {
+    throw new Error('Backend unreachable. Verify the FastAPI server is running.')
+  }
+  if (!res.ok) throw new Error(`Backend responded with HTTP ${res.status}`)
+  return (await res.json()) as BackendHealth
 }

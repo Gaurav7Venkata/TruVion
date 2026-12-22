@@ -90,6 +90,10 @@ export interface FileMetadata {
   creationTime?: string
   device?: string
   encoding?: string
+  software?: string
+  exifPresent?: boolean
+  gpsPresent?: boolean
+  observations?: string[]
   c2pa: { status: C2paStatus; detail: string }
   trustedHashMatch?: boolean | null
 }
@@ -104,7 +108,9 @@ export interface ScoreDimension {
 
 export interface Assessment {
   classification: Classification
+  backendOutcome?: 'Likely Authentic' | 'Potentially Manipulated' | 'Inconclusive'
   summary: string
+  confidenceNote?: string
   dimensions: {
     aiLikelihood: ScoreDimension
     sourceMatch: ScoreDimension
@@ -113,6 +119,7 @@ export interface Assessment {
     credibility: ScoreDimension
   }
   evidence: string[]
+  limitations?: string[]
   conflicts: string[]
   unresolved: string[]
   nextSteps: string[]

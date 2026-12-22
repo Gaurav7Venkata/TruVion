@@ -8,16 +8,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { PageHeader, Panel } from '@/components/truvion/page'
-import { checkBackend } from '@/lib/orchestrator'
+import { checkBackend, type BackendHealth } from '@/lib/orchestrator'
 import { investigationStore, settingsStore, useSettings } from '@/lib/store'
-
-type Health = { status: string; integrations: Record<string, boolean> }
 
 export function SettingsView() {
   const settings = useSettings()
   const [apiUrl, setApiUrl] = useState(settings.apiUrl)
   const [checking, setChecking] = useState(false)
-  const [health, setHealth] = useState<Health | null>(null)
+  const [health, setHealth] = useState<BackendHealth | null>(null)
   const [healthError, setHealthError] = useState<string | null>(null)
 
   const urlValid = apiUrl === '' || /^https?:\/\/[^\s]+$/.test(apiUrl.trim())
@@ -40,7 +38,7 @@ export function SettingsView() {
     <>
       <PageHeader title="Settings" description="Settings are stored in this browser. API keys never belong here — they live on the backend." />
 
-      <Panel title="Truvion backend" description="The Spring Boot service runs detection models, web search and C2PA verification. Leave empty for local analysis.">
+      <Panel title="Truvion backend" description="The FastAPI service runs MS-EffGCViT B0 image detection, EXIF/C2PA forensics, and agent evaluation. Leave empty for local browser analysis.">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
             <Label htmlFor="api-url">API base URL</Label>
@@ -72,12 +70,12 @@ export function SettingsView() {
                 <CheckCircle2 className="size-4 text-success" aria-hidden="true" /> Backend status: {health.status}
               </p>
               <ul className="grid gap-1 text-xs sm:grid-cols-2">
-                {Object.entries(health.integrations).map(([k, v]) => (
-                  <li key={k} className="flex items-center gap-2">
-                    <span className={v ? 'size-1.5 rounded-full bg-success' : 'size-1.5 rounded-full bg-muted-foreground'} aria-hidden="true" />
-                    {k}: {v ? 'configured' : 'not configured'}
-                  </li>
-                ))}
+                <li className="flex items-center gap-2">
+                  <span className={health.model_loaded ? 'size-1.5 rounded-full bg-success' : 'size-1.5 rounded-full bg-warning'} aria-hidden="true" />
+                  model_loaded: {health.model_loaded ? 'true' : 'false'}
+                </li>
+                <li className="font-mono">model: {health.model} ({health.dataset})</li>
+                <li className="font-mono">device: {health.device}</li>
               </ul>
             </div>
           )}

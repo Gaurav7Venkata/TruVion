@@ -22,7 +22,7 @@ export interface TruvionSettings {
 }
 
 const defaultSettings: TruvionSettings = {
-  apiUrl: process.env.NEXT_PUBLIC_TRUVION_API_URL ?? '',
+  apiUrl: process.env.NEXT_PUBLIC_TRUVION_API_URL ?? 'http://127.0.0.1:8000',
   retentionHours: 24,
   allowExternalProcessing: false,
   defaultMode: 'local',

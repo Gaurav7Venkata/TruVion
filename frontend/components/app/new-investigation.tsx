@@ -15,7 +15,7 @@ import { SCENARIOS, runDemoScenario } from '@/lib/demo-data'
 import { ACCEPT_ATTR, MAX_FILE_BYTES } from '@/lib/forensics'
 import { formatBytes } from '@/lib/format'
 import { runLiveInvestigation, runLocalInvestigation, validateFile, type ValidatedFile } from '@/lib/orchestrator'
-import { useSettings } from '@/lib/store'
+import { settingsStore, useSettings } from '@/lib/store'
 import type { AnalysisOption } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -67,6 +67,7 @@ function UploadForm() {
   const [submitting, setSubmitting] = useState(false)
 
   const liveAvailable = Boolean(settings.apiUrl) && settings.allowExternalProcessing
+  const nonImageInLiveMode = liveAvailable && validated !== null && validated.modality !== 'image'
   const hashValid = trustedHash === '' || /^[a-f0-9]{64}$/i.test(trustedHash.trim())
 
   async function accept(file: File | undefined) {
@@ -89,7 +90,8 @@ function UploadForm() {
   }
 
   async function start() {
-    if (!validated || options.length === 0 || !hashValid) return
+    if (!validated || options.length === 0 || !hashValid || nonImageInLiveMode) return
+    setError(null)
     setSubmitting(true)
     try {
       const id = liveAvailable
@@ -97,14 +99,23 @@ function UploadForm() {
         : await runLocalInvestigation(validated, options, trustedHash || undefined)
       router.push(`/investigation/${id}`)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Could not start the investigation.')
+      const msg = e instanceof Error ? e.message : 'Could not complete the investigation.'
+      setError(msg)
+      toast.error(msg)
       setSubmitting(false)
     }
   }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-      <Panel title="Media file" description={`Images (JPG, PNG, WEBP), video (MP4, WEBM), audio (MP3, WAV) and PDF · up to ${formatBytes(MAX_FILE_BYTES)}`}>
+      <Panel
+        title="Media file"
+        description={
+          liveAvailable
+            ? 'Live backend supports images only (JPG, PNG, WEBP, BMP) · up to 10 MB.'
+            : `Images (JPG, PNG, WEBP), video (MP4, WEBM), audio (MP3, WAV) and PDF · up to ${formatBytes(MAX_FILE_BYTES)}`
+        }
+      >
         {validated ? (
           <div className="flex items-center gap-4 rounded-lg border border-border p-4">
             <span className="flex size-10 items-center justify-center rounded-md bg-secondary">
@@ -182,15 +193,33 @@ function UploadForm() {
 
         <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium">{liveAvailable ? 'Live analysis' : 'Local analysis'}</span>
+            <span className="text-sm font-medium">{liveAvailable ? 'Live backend analysis' : 'Local browser analysis'}</span>
             <OriginBadge origin={liveAvailable ? 'external' : 'real'} />
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
             {liveAvailable
-              ? 'The file will be sent to your configured Truvion backend for model and search analysis.'
-              : 'Hashing, type validation, EXIF, dimensions and C2PA scanning run in your browser. Detection and source search are skipped until a backend is connected.'}
+              ? `Uploaded images are sent to ${settings.apiUrl} for MS-EffGCViT B0 deepfake detection, EXIF/C2PA forensics, and agent evaluation. Video live analysis is not yet supported.`
+              : 'Hashing, type validation, EXIF, and C2PA scanning run in your browser. Deepfake detection requires enabling live backend processing.'}
           </p>
-          <Button onClick={start} disabled={!validated || options.length === 0 || !hashValid || submitting} className="h-10">
+          {Boolean(settings.apiUrl) && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-border bg-secondary/40 p-3">
+              <Checkbox
+                id="allow-live-backend"
+                checked={settings.allowExternalProcessing}
+                onCheckedChange={(v) => settingsStore.set({ allowExternalProcessing: v === true })}
+              />
+              <Label htmlFor="allow-live-backend" className="flex flex-col items-start gap-0.5 text-xs font-normal leading-relaxed">
+                <span className="font-medium text-foreground">Send uploaded image to FastAPI backend</span>
+                <span className="text-muted-foreground">Also editable in Settings.</span>
+              </Label>
+            </div>
+          )}
+          {nonImageInLiveMode && (
+            <p role="alert" className="text-xs text-destructive">
+              Live backend analysis currently supports images only (JPG, PNG, WEBP, BMP).
+            </p>
+          )}
+          <Button onClick={start} disabled={!validated || options.length === 0 || !hashValid || nonImageInLiveMode || submitting} className="h-10">
             {submitting && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
             Start investigation
           </Button>

@@ -54,10 +54,20 @@ export function MetadataList({ inv }: { inv: Investigation }) {
         {m.frameRate && <KeyValue label="Frame rate" value={`${m.frameRate} fps`} />}
         {m.encoding && <KeyValue label="Encoding" value={m.encoding} />}
         {m.device && <KeyValue label="Capture device" value={m.device} />}
+        {m.software && <KeyValue label="Software tag" value={m.software} />}
+        {m.exifPresent !== undefined && <KeyValue label="EXIF metadata" value={m.exifPresent ? 'Present' : 'Not present'} />}
+        {m.gpsPresent !== undefined && <KeyValue label="GPS tag" value={m.gpsPresent ? 'Present (omitted)' : 'Not present'} />}
         <KeyValue label="Creation time (embedded)" value={m.creationTime ?? 'Not present'} />
         {m.lastModified && <KeyValue label="File last modified" value={formatDate(m.lastModified)} />}
         <KeyValue label="C2PA Content Credentials" value={`${m.c2pa.status.replace('-', ' ')} — ${m.c2pa.detail}`} />
       </dl>
+      {m.observations && m.observations.length > 0 && (
+        <ul className="flex flex-col gap-1.5 rounded-lg bg-secondary/50 p-3 text-xs text-muted-foreground">
+          {m.observations.map((obs, idx) => (
+            <li key={idx}>• {obs}</li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }

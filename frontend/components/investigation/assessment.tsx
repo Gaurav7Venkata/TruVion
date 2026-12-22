@@ -25,11 +25,23 @@ export function AssessmentHeader({ a }: { a: Assessment }) {
   const Icon = style.icon
   return (
     <div className={cn('flex flex-col gap-3 rounded-xl border p-5', style.cls)}>
-      <div className="flex items-center gap-2">
-        <Icon className="size-5" aria-hidden="true" />
-        <span className="font-heading text-lg font-bold tracking-tight">{a.classification}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Icon className="size-5" aria-hidden="true" />
+          <span className="font-heading text-lg font-bold tracking-tight">
+            {a.backendOutcome ?? a.classification}
+          </span>
+        </div>
+        {a.backendOutcome && (
+          <span className="rounded-md bg-background/70 px-2 py-0.5 font-mono text-xs text-muted-foreground">
+            {a.classification}
+          </span>
+        )}
       </div>
       <p className="text-sm leading-relaxed text-foreground text-pretty">{a.summary}</p>
+      {a.confidenceNote && (
+        <p className="text-xs leading-relaxed text-muted-foreground">{a.confidenceNote}</p>
+      )}
     </div>
   )
 }
@@ -64,7 +76,8 @@ function List({ title, items, tone }: { title: string; items: string[]; tone: st
 export function AssessmentDetails({ a }: { a: Assessment }) {
   return (
     <div className="grid gap-8 md:grid-cols-2">
-      <List title="Supporting evidence" items={a.evidence} tone="bg-success" />
+      <List title="Observed evidence" items={a.evidence} tone="bg-success" />
+      <List title="Limitations" items={a.limitations ?? []} tone="bg-warning" />
       <List title="Conflicting signals" items={a.conflicts} tone="bg-warning" />
       <List title="Unresolved questions" items={a.unresolved} tone="bg-muted-foreground" />
       <List title="Recommended next steps" items={a.nextSteps} tone="bg-lavender" />
