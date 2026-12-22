@@ -154,6 +154,7 @@ export interface Investigation {
   size: number
   createdAt: number
   status: 'running' | 'completed' | 'failed'
+  backendStatus?: string
   options: AnalysisOption[]
   agents: AgentRun[]
   metadata?: FileMetadata

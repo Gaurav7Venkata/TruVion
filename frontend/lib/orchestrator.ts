@@ -484,7 +484,7 @@ interface BackendVideoResponse {
 }
 
 function mapBackendOutcome(
-  outcome: BackendAnalyzeResponse['agent_assessment']['outcome'],
+  outcome: string,
 ): Assessment['classification'] {
   if (outcome === 'Likely Authentic') return 'LIKELY AUTHENTIC'
   if (outcome === 'Potentially Manipulated' || outcome === 'Potentially AI-Generated') return 'SUSPICIOUS'
@@ -902,4 +902,244 @@ export async function checkBackend(apiUrl: string): Promise<BackendHealth> {
   }
   if (!res.ok) throw new Error(`Backend responded with HTTP ${res.status}`)
   return (await res.json()) as BackendHealth
+}
+
+interface PersistedInvestigationSummary {
+  id: string
+  filename: string
+  media_type: 'image' | 'video'
+  status: string
+  result: string
+  created_at: string
+}
+
+interface PersistedInvestigationDetail extends PersistedInvestigationSummary {
+  report: BackendAnalyzeResponse | BackendVideoResponse
+}
+
+function mapPersistedSummary(row: PersistedInvestigationSummary): Investigation {
+  const modality: Modality = row.media_type === 'video' ? 'video' : 'image'
+  const createdAt = Date.parse(row.created_at) || Date.now()
+  return {
+    id: row.id,
+    mode: 'live',
+    filename: row.filename,
+    modality,
+    mimeType: modality === 'video' ? 'video/*' : 'image/*',
+    size: 0,
+    createdAt,
+    status: 'completed',
+    backendStatus: row.status,
+    options: ['full'],
+    agents: [],
+    sources: [],
+    assessment: {
+      classification: mapBackendOutcome(row.result),
+      backendOutcome: row.result as Assessment['backendOutcome'],
+      summary: '',
+      dimensions: {
+        aiLikelihood: { label: 'Face deepfake score', value: null, display: '—', note: '', origin: 'external' },
+        sourceMatch: { label: 'Source discovery', value: null, display: 'Not connected', note: '', origin: 'not-configured' },
+        provenance: { label: 'Provenance', value: null, display: '—', note: '', origin: 'real' },
+        metadata: { label: 'Metadata', value: null, display: '—', note: '', origin: 'real' },
+        credibility: { label: 'Source credibility', value: null, display: 'Not connected', note: '', origin: 'not-configured' },
+      },
+      evidence: [],
+      conflicts: [],
+      unresolved: [],
+      nextSteps: [],
+      methodology: '',
+    },
+  }
+}
+
+export async function fetchInvestigationsHistory(apiUrl: string, limit = 20): Promise<Investigation[]> {
+  const base = apiUrl.replace(/\/$/, '')
+  let res: Response
+  try {
+    res = await fetch(`${base}/api/investigations?limit=${limit}`, { signal: AbortSignal.timeout(8000) })
+  } catch {
+    throw new Error('Could not reach the TruVion backend to load investigation history.')
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: unknown }
+    throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to load history (HTTP ${res.status}).`)
+  }
+  const data = (await res.json()) as { items?: PersistedInvestigationSummary[] }
+  return (data.items ?? []).map(mapPersistedSummary)
+}
+
+export async function fetchInvestigationById(apiUrl: string, id: string): Promise<Investigation | null> {
+  const base = apiUrl.replace(/\/$/, '')
+  let res: Response
+  try {
+    res = await fetch(`${base}/api/investigations/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(8000) })
+  } catch {
+    throw new Error('Could not reach the TruVion backend to load this investigation.')
+  }
+  if (res.status === 404 || res.status === 400) return null
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: unknown }
+    throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to load investigation (HTTP ${res.status}).`)
+  }
+  const detail = (await res.json()) as PersistedInvestigationDetail
+  const createdAt = Date.parse(detail.created_at) || Date.now()
+  const report = detail.report
+
+  if (detail.media_type === 'video' && 'frame_results' in report) {
+    const vm = report.video_metadata
+    const faceCompleted = report.frame_results.filter((f) => f.face_status === 'completed' && f.face_fake_score !== null)
+    const faceFlagged = faceCompleted.filter((f) => (f.face_fake_score ?? 0) >= 0.7)
+    const aiCompleted = report.frame_results.filter((f) => f.ai_status === 'completed' && f.ai_score !== null)
+    const aiFlagged = aiCompleted.filter((f) => (f.ai_score ?? 0) >= 0.75)
+
+    return {
+      id: detail.id,
+      mode: 'live',
+      filename: detail.filename,
+      modality: 'video',
+      mimeType: 'video/*',
+      size: 0,
+      createdAt,
+      status: 'completed',
+      backendStatus: detail.status,
+      options: ['full'],
+      sources: [],
+      metadata: {
+        filename: detail.filename,
+        declaredMime: 'video/*',
+        detectedType: 'video/*',
+        extensionMatchesContent: true,
+        size: 0,
+        sha256: vm.sha256,
+        width: vm.width ?? undefined,
+        height: vm.height ?? undefined,
+        duration: vm.duration_sec ?? undefined,
+        frameRate: vm.fps ?? undefined,
+        c2pa: { status: 'not-checked', detail: 'Video container C2PA provenance is not checked in this phase.' },
+      },
+      agents: report.agent_assessment.tool_trace.map((step) => ({
+        id: TOOL_LABELS[step.tool]?.id ?? 'report',
+        name: TOOL_LABELS[step.tool]?.name ?? step.tool,
+        status: step.status,
+        activity: step.detail,
+        progress: 100,
+        findings: [],
+        error: step.status === 'failed' ? step.detail : undefined,
+      })),
+      assessment: {
+        classification: mapBackendOutcome(report.agent_assessment.outcome),
+        backendOutcome: report.agent_assessment.outcome,
+        summary: report.agent_assessment.summary,
+        confidenceNote: report.agent_assessment.confidence_note,
+        dimensions: {
+          aiLikelihood: {
+            label: 'Face deepfake (frames)',
+            value: null,
+            display: faceCompleted.length > 0 ? `${faceFlagged.length}/${faceCompleted.length} flagged` : 'Skipped (no faces)',
+            note: `MS-EffGCViT B0 on ${faceCompleted.length}/${report.frame_results.length} sampled frames.`,
+            origin: faceCompleted.length > 0 ? 'external' : 'not-configured',
+          },
+          aiGeneration: {
+            label: 'AI-image (frames)',
+            value: null,
+            display: aiCompleted.length > 0 ? `${aiFlagged.length}/${aiCompleted.length} flagged` : 'Unavailable',
+            note: `Ateeqq/ai-vs-human-image-detector on ${aiCompleted.length}/${report.frame_results.length} sampled frames.`,
+            origin: aiCompleted.length > 0 ? 'external' : 'not-configured',
+          },
+          sourceMatch: { label: 'Source discovery', value: null, display: 'Not connected', note: 'External source discovery is not connected.', origin: 'not-configured' },
+          provenance: { label: 'Video provenance', value: null, display: 'Not checked', note: 'Video C2PA provenance is not checked.', origin: 'not-configured' },
+          metadata: { label: 'Sampled frames', value: null, display: `${report.frame_results.length} frame(s)`, note: `Sampled at ${vm.sample_interval_sec}s intervals.`, origin: 'real' },
+          credibility: { label: 'Source credibility', value: null, display: 'Not connected', note: 'No external sources to evaluate.', origin: 'not-configured' },
+        },
+        evidence: report.agent_assessment.evidence,
+        limitations: report.agent_assessment.limitations,
+        conflicts: [],
+        unresolved: report.agent_assessment.unresolved,
+        nextSteps: ['Inspect per-frame findings inside the Agent pipeline for timestamp-level details.'],
+        methodology: 'TruVion samples representative video frames and evaluates each frame independently using both detectors without averaging scores.',
+      },
+    }
+  }
+
+  const imgReport = report as BackendAnalyzeResponse
+  const meta = imgReport.forensic_analysis?.metadata ?? null
+  const c2pa = imgReport.forensic_analysis?.c2pa ?? null
+  const detection = imgReport.detection
+  const aiDetection = imgReport.ai_detection ?? null
+  const aiStep = imgReport.agent_assessment.tool_trace.find((s) => s.tool === 'ai_image_detection')
+  const faceStep = imgReport.agent_assessment.tool_trace.find((s) => s.tool === 'deepfake_detection')
+  const cameraDesc = [meta?.camera?.make, meta?.camera?.model].filter(Boolean).join(' ')
+
+  return {
+    id: detail.id,
+    mode: 'live',
+    filename: detail.filename,
+    modality: 'image',
+    mimeType: meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*',
+    size: 0,
+    createdAt,
+    status: 'completed',
+    backendStatus: detail.status,
+    options: ['full'],
+    sources: [],
+    metadata: {
+      filename: detail.filename,
+      declaredMime: meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*',
+      detectedType: meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*',
+      extensionMatchesContent: true,
+      size: 0,
+      sha256: meta?.sha256 ?? '',
+      width: meta?.width ?? undefined,
+      height: meta?.height ?? undefined,
+      creationTime: meta?.timestamps?.datetime_original ?? meta?.timestamps?.datetime ?? undefined,
+      device: cameraDesc || undefined,
+      software: meta?.software ?? undefined,
+      exifPresent: meta?.exif_present,
+      gpsPresent: meta?.gps_present,
+      observations: meta?.observations,
+      c2pa: c2pa
+        ? { status: c2pa.status, detail: c2pa.detail }
+        : { status: 'not-checked', detail: 'Preliminary C2PA scan did not complete.' },
+    },
+    agents: imgReport.agent_assessment.tool_trace.map((step) => ({
+      id: TOOL_LABELS[step.tool]?.id ?? 'report',
+      name: TOOL_LABELS[step.tool]?.name ?? step.tool,
+      status: step.status,
+      activity: step.detail,
+      progress: 100,
+      findings: [],
+      model:
+        step.tool === 'deepfake_detection'
+          ? detection?.model ?? 'MS-EffGCViT B0'
+          : step.tool === 'ai_image_detection'
+            ? aiDetection?.model ?? 'Ateeqq/ai-vs-human-image-detector'
+            : undefined,
+      error: step.status === 'failed' ? step.detail : undefined,
+    })),
+    assessment: {
+      classification: mapBackendOutcome(imgReport.agent_assessment.outcome),
+      backendOutcome: imgReport.agent_assessment.outcome,
+      summary: imgReport.agent_assessment.summary,
+      confidenceNote: imgReport.agent_assessment.confidence_note,
+      dimensions: {
+        aiLikelihood: detection
+          ? { label: 'Face deepfake score', value: detection.fake_score, display: detection.fake_score.toFixed(4), note: `${detection.model} (cropped face) · ${detection.interpretation} (uncalibrated).`, origin: 'external' }
+          : { label: 'Face deepfake score', value: null, display: faceStep?.status === 'failed' ? 'Failed' : 'Skipped (no face)', note: faceStep?.detail ?? imgReport.message ?? 'Face deepfake classification did not run.', origin: 'not-configured' },
+        aiGeneration: aiDetection
+          ? { label: 'AI-image score', value: aiDetection.ai_score, display: aiDetection.ai_score.toFixed(4), note: `${aiDetection.model} (full image) · ${aiDetection.interpretation} (uncalibrated).`, origin: 'external' }
+          : { label: 'AI-image score', value: null, display: aiStep?.status === 'failed' ? 'Failed' : 'Skipped', note: aiStep?.detail ?? 'Full-image AI-generation detection did not run.', origin: 'not-configured' },
+        sourceMatch: { label: 'Source discovery', value: null, display: 'Not connected', note: 'External source discovery is not connected.', origin: 'not-configured' },
+        provenance: { label: 'C2PA preliminary scan', value: null, display: c2pa?.status === 'manifest-detected' ? 'Marker detected (unverified)' : 'No markers found', note: c2pa?.detail ?? 'Preliminary C2PA scan did not complete.', origin: c2pa ? 'real' : 'not-configured' },
+        metadata: { label: 'Metadata & EXIF', value: null, display: meta ? (meta.exif_present ? 'EXIF recorded' : 'No EXIF metadata') : 'Unavailable', note: meta?.observations?.[0] ?? 'Metadata extraction did not complete.', origin: meta ? 'real' : 'not-configured' },
+        credibility: { label: 'Source credibility', value: null, display: 'Not connected', note: 'No external sources to evaluate.', origin: 'not-configured' },
+      },
+      evidence: imgReport.agent_assessment.evidence,
+      limitations: imgReport.agent_assessment.limitations,
+      conflicts: [],
+      unresolved: imgReport.agent_assessment.unresolved,
+      nextSteps: ['Review the model scores alongside the provisional threshold and calibration limitations.'],
+      methodology: 'TruVion combines deepfake detection, SHA-256/EXIF metadata extraction, and preliminary C2PA marker scanning through a deterministic evaluator.',
+    },
+  }
 }

@@ -1,15 +1,17 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
-import { ArrowLeft, Copy, FileDown, FileJson, FileQuestion, Sparkles } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowLeft, Copy, FileDown, FileJson, FileQuestion, Loader2, ShieldAlert, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { ModeBadge } from '@/components/truvion/badges'
 import { EmptyState, Panel } from '@/components/truvion/page'
 import { formatBytes, formatDate } from '@/lib/format'
+import { fetchInvestigationById } from '@/lib/orchestrator'
 import { downloadJson, downloadPdf, reportSummary } from '@/lib/report'
-import { useInvestigation } from '@/lib/store'
+import { useInvestigation, useSettings } from '@/lib/store'
+import type { Investigation } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { AgentPipeline } from './agent-pipeline'
 import { AssessmentDetails, AssessmentHeader, DimensionGrid } from './assessment'
@@ -19,15 +21,61 @@ const TABS = ['Overview', 'Forensics', 'SourceTrace', 'Comparison'] as const
 type Tab = (typeof TABS)[number]
 
 export function InvestigationView({ id }: { id: string }) {
-  const inv = useInvestigation(id)
+  const sessionInv = useInvestigation(id)
+  const settings = useSettings()
+  const [remoteInv, setRemoteInv] = useState<Investigation | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('Overview')
+
+  useEffect(() => {
+    if (sessionInv) return
+    if (!settings.apiUrl) return
+    let active = true
+    setLoading(true)
+    setError(null)
+    void fetchInvestigationById(settings.apiUrl, id)
+      .then((res) => {
+        if (active) setRemoteInv(res)
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e.message : 'Unable to load investigation.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [id, sessionInv, settings.apiUrl])
+
+  const inv = sessionInv ?? remoteInv
+
+  if (loading && !inv) {
+    return (
+      <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Loading investigation report…
+      </div>
+    )
+  }
+
+  if (error && !inv) {
+    return (
+      <EmptyState
+        icon={ShieldAlert}
+        title="Unable to load investigation"
+        description={error}
+        action={<Link href="/history" className={cn(buttonVariants({ size: 'sm' }))}>Back to history</Link>}
+      />
+    )
+  }
 
   if (!inv) {
     return (
       <EmptyState
         icon={FileQuestion}
         title="Investigation not found"
-        description="It may have been deleted, or it was created in another browser session."
+        description="It may have been deleted or does not exist in the database."
         action={<Link href="/history" className={cn(buttonVariants({ size: 'sm' }))}>Back to history</Link>}
       />
     )

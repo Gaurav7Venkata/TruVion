@@ -1,11 +1,18 @@
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from inference.image_predictor import ImagePredictor
 
+from backend.db import (
+    get_investigation_by_id,
+    is_supabase_configured,
+    list_investigations,
+    save_investigation,
+)
 from backend.service import (
     analyze_image_rgb,
     analyze_video_bytes,
@@ -50,14 +57,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def _get_cors_origins() -> list[str]:
+    raw = os.getenv("CORS_ORIGINS", "").strip()
+    if not raw:
+        return DEFAULT_CORS_ORIGINS
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or DEFAULT_CORS_ORIGINS
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=_get_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -73,6 +91,7 @@ def health_check(request: Request):
         "status": "ok" if (predictor is not None and ai_detector is not None) else "initializing",
         "model_loaded": predictor is not None,
         "ai_detector_loaded": ai_detector is not None,
+        "database_configured": is_supabase_configured(),
         "model": "ms_eff_gcvit_b0",
         "ai_detector_model": ai_detector.model_id if ai_detector is not None else "Ateeqq/ai-vs-human-image-detector",
         "dataset": "celeb_df_v2",
@@ -119,13 +138,15 @@ async def analyze_image(request: Request, file: UploadFile = File(...)):
         )
 
     ai_detector: Optional[AIImageDetector] = getattr(request.app.state, "ai_detector", None)
-    return analyze_image_rgb(
+    result = analyze_image_rgb(
         predictor=predictor,
         img_rgb=img_rgb,
         filename=filename,
         image_bytes=image_bytes,
         ai_detector=ai_detector,
     )
+    save_investigation("image", result)
+    return result
 
 
 @app.post("/api/analyze/video")
@@ -162,7 +183,7 @@ async def analyze_video(request: Request, file: UploadFile = File(...)):
     ai_detector: Optional[AIImageDetector] = getattr(request.app.state, "ai_detector", None)
     suffix = ext if ext in ALLOWED_VIDEO_EXTENSIONS else ".mp4"
     try:
-        return analyze_video_bytes(
+        result = analyze_video_bytes(
             predictor=predictor,
             video_bytes=video_bytes,
             filename=filename,
@@ -174,3 +195,43 @@ async def analyze_video(request: Request, file: UploadFile = File(...)):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+    save_investigation("video", result)
+    return result
+
+
+@app.get("/api/investigations")
+def get_investigations(limit: int = Query(default=20, ge=1, le=100)):
+    """Retrieve recent persisted investigations from Supabase."""
+    try:
+        items = list_investigations(limit=limit)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Investigation history database is unavailable.",
+        )
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/investigations/{investigation_id}")
+def get_investigation(investigation_id: str):
+    """Retrieve a single persisted investigation by UUID."""
+    try:
+        item = get_investigation_by_id(investigation_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid investigation ID format.",
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Investigation history database is unavailable.",
+        )
+
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Investigation not found.",
+        )
+    return item

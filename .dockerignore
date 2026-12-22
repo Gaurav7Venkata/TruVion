@@ -1,0 +1,38 @@
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Frontend (deployed separately)
+frontend/
+node_modules/
+
+# Git & local dev files
+.git/
+.gitignore
+.env
+.env.*
+tests/
+docs/
+test_model.py
+test_inference.py
+test_pipeline_inference.py
+
+# Model weights, caches, and temporary uploads
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
+*.ckpt
+*.h5
+models/
+weights/
+uploads/
+tmp/
+temp/
+*.log

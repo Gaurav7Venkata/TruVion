@@ -21,9 +21,9 @@ export function InvestigationTable({ items, allowDelete }: { items: Investigatio
         <thead>
           <tr className="border-b border-border text-left text-xs text-muted-foreground">
             <th scope="col" className="py-2.5 pr-4 font-medium">Investigation</th>
-            <th scope="col" className="py-2.5 pr-4 font-medium">Mode</th>
+            <th scope="col" className="py-2.5 pr-4 font-medium">Media type</th>
             <th scope="col" className="py-2.5 pr-4 font-medium">Result</th>
-            <th scope="col" className="py-2.5 pr-4 font-medium">Size</th>
+            <th scope="col" className="py-2.5 pr-4 font-medium">Status</th>
             <th scope="col" className="py-2.5 pr-4 font-medium">Created</th>
             {allowDelete && <th scope="col" className="py-2.5 font-medium"><span className="sr-only">Actions</span></th>}
           </tr>
@@ -44,17 +44,22 @@ export function InvestigationTable({ items, allowDelete }: { items: Investigatio
                     </span>
                   </Link>
                 </td>
-                <td className="py-3 pr-4"><ModeBadge mode={inv.mode} /></td>
+                <td className="py-3 pr-4 capitalize text-muted-foreground">{inv.modality}</td>
                 <td className="py-3 pr-4">
                   {inv.status === 'running' ? (
                     <span className="text-xs text-muted-foreground">Agents running…</span>
                   ) : inv.status === 'failed' && !inv.assessment ? (
                     <span className="text-xs text-destructive">Interrupted</span>
+                  ) : inv.assessment?.backendOutcome ? (
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <ClassificationBadge value={inv.assessment.classification} />
+                      <span className="text-xs text-muted-foreground">{inv.assessment.backendOutcome}</span>
+                    </span>
                   ) : (
                     <ClassificationBadge value={inv.assessment?.classification} />
                   )}
                 </td>
-                <td className="py-3 pr-4 text-muted-foreground">{formatBytes(inv.size)}</td>
+                <td className="py-3 pr-4 font-mono text-xs text-muted-foreground">{inv.backendStatus ?? inv.status}</td>
                 <td className="py-3 pr-4 text-muted-foreground">{formatDate(inv.createdAt)}</td>
                 {allowDelete && (
                   <td className="py-3 text-right">
