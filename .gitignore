@@ -1,0 +1,49 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache and bytecode
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Node.js dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+out/
+.next/
+.vite/
+
+# Temporary uploads and runtime artifacts
+uploads/
+tmp/
+temp/
+*.tmp
+*.log
+
+# Model weight files
+*.pth
+*.pt
+*.onnx
+*.safetensors
+*.bin
+*.ckpt
+*.h5
+models/
+weights/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
