@@ -1,24 +1,46 @@
 'use client'
 
-/* eslint-disable @next/next/no-img-element -- user-supplied blob: URLs cannot go through next/image */
+/* eslint-disable @next/next/no-img-element -- user-supplied blob: and signed URLs cannot go through next/image */
 import { useState } from 'react'
-import { ExternalLink, SearchX } from 'lucide-react'
-import { CredibilityBadge, OriginBadge } from '@/components/truvion/badges'
-import { EmptyState, KeyValue } from '@/components/truvion/page'
+import { OriginBadge } from '@/components/truvion/badges'
+import { KeyValue } from '@/components/truvion/page'
 import { formatBytes, formatDate, formatDuration } from '@/lib/format'
-import type { DiffRegion, Investigation, Keyframe, SourceMatch } from '@/lib/types'
+import type { DiffRegion, Investigation, Keyframe } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 export function MediaPreview({ inv, showRegions = true }: { inv: Investigation; showRegions?: boolean }) {
+  const [loadFailed, setLoadFailed] = useState(false)
+
   if (!inv.previewUrl) {
-    return <div className="flex aspect-video items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground">Preview not retained after reload — media bytes are never persisted.</div>
+    return (
+      <div className="flex aspect-video items-center justify-center rounded-lg bg-muted px-4 text-center text-xs text-muted-foreground">
+        No stored media preview available for this investigation.
+      </div>
+    )
   }
-  if (inv.modality === 'video') return <video src={inv.previewUrl} controls className="w-full rounded-lg bg-foreground" aria-label={`Video ${inv.filename}`} />
+  if (loadFailed) {
+    return (
+      <div className="flex aspect-video items-center justify-center rounded-lg bg-muted px-4 text-center text-xs text-muted-foreground">
+        Stored media preview could not be loaded or its temporary link expired. Refresh the page to request a new link.
+      </div>
+    )
+  }
+  if (inv.modality === 'video') {
+    return (
+      <video
+        src={inv.previewUrl}
+        controls
+        onError={() => setLoadFailed(true)}
+        className="w-full rounded-lg bg-foreground"
+        aria-label={`Video ${inv.filename}`}
+      />
+    )
+  }
   if (inv.modality === 'audio') return <audio src={inv.previewUrl} controls className="w-full" aria-label={`Audio ${inv.filename}`} />
   if (inv.modality === 'document') return <iframe src={inv.previewUrl} title={inv.filename} className="aspect-[3/4] w-full rounded-lg border border-border" sandbox="" />
   return (
     <div className="relative overflow-hidden rounded-lg bg-muted">
-      <img src={inv.previewUrl} alt={`Uploaded media ${inv.filename}`} className="w-full" />
+      <img src={inv.previewUrl} alt={`Uploaded media ${inv.filename}`} onError={() => setLoadFailed(true)} className="w-full" />
       {showRegions && inv.diffRegions?.map((r) => <RegionBox key={r.label} r={r} />)}
     </div>
   )
@@ -68,90 +90,6 @@ export function MetadataList({ inv }: { inv: Investigation }) {
           ))}
         </ul>
       )}
-    </div>
-  )
-}
-
-export function SourceList({ sources, investigationMode }: { sources: SourceMatch[]; investigationMode: Investigation['mode'] }) {
-  if (sources.length === 0) {
-    return (
-      <EmptyState
-        icon={SearchX}
-        title="No sources found"
-        description={
-          investigationMode === 'local'
-            ? 'Source discovery needs a search provider. Connect the backend in Settings to search the web for earlier appearances.'
-            : 'No earlier appearances were found. This does not prove the content is original.'
-        }
-      />
-    )
-  }
-  const sorted = [...sources].sort((a, b) => (a.publishedAt ?? '').localeCompare(b.publishedAt ?? ''))
-  return (
-    <ol className="relative flex flex-col gap-4 border-l border-border pl-6">
-      {sorted.map((s) => (
-        <li key={s.id} className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-          <span className={cn('absolute top-5 -left-[29px] size-2.5 rounded-full ring-4 ring-background', s.isEarliest ? 'bg-primary' : 'bg-lavender')} aria-hidden="true" />
-          <div className="flex flex-col gap-3 sm:flex-row">
-            {s.referenceImage && <img src={s.referenceImage} alt={`Reference from ${s.publisher}`} className="aspect-video w-full rounded-md object-cover sm:w-40" />}
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                {s.isEarliest && <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground">Earliest found</span>}
-                <CredibilityBadge tier={s.credibility} />
-                <OriginBadge origin={s.origin} />
-              </div>
-              <h3 className="font-semibold">{s.title}</h3>
-              <p className="text-xs text-muted-foreground">
-                {s.publisher} · {formatDate(s.publishedAt)}
-              </p>
-              <p className="text-xs leading-relaxed text-muted-foreground">{s.credibilityNote}</p>
-            </div>
-            <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
-              <span className="font-heading text-xl font-semibold">{Math.round(s.similarity * 100)}%</span>
-              <span className="text-xs text-muted-foreground">visual similarity</span>
-              <span className="text-xs capitalize text-muted-foreground">{s.status}</span>
-            </div>
-          </div>
-          {s.differences.length > 0 && (
-            <ul className="flex flex-wrap gap-2">
-              {s.differences.map((d) => (
-                <li key={d} className="rounded-md bg-secondary px-2 py-1 text-xs">{d}</li>
-              ))}
-            </ul>
-          )}
-          {s.url.startsWith('http') && (
-            <a href={s.url} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-1 text-xs font-medium hover:underline">
-              Open source <ExternalLink className="size-3" aria-hidden="true" />
-            </a>
-          )}
-        </li>
-      ))}
-    </ol>
-  )
-}
-
-export function ComparisonViewer({ inv }: { inv: Investigation }) {
-  const reference = inv.sources.find((s) => s.referenceImage && inv.modality === 'image')
-  const [split, setSplit] = useState(50)
-  if (!reference || !inv.previewUrl) {
-    return <p className="text-sm text-muted-foreground">No image reference available for side-by-side comparison.</p>
-  }
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="relative overflow-hidden rounded-lg bg-muted select-none">
-        <img src={reference.referenceImage} alt={`Reference from ${reference.publisher}`} className="w-full" />
-        <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}>
-          <img src={inv.previewUrl} alt="Uploaded media" className="w-full" />
-          {inv.diffRegions?.map((r) => <RegionBox key={r.label} r={r} />)}
-        </div>
-        <div className="absolute inset-y-0 w-0.5 bg-primary-foreground shadow" style={{ left: `${split}%` }} aria-hidden="true" />
-        <span className="absolute top-3 left-3 rounded bg-foreground/80 px-2 py-0.5 text-xs text-background">Uploaded</span>
-        <span className="absolute top-3 right-3 rounded bg-foreground/80 px-2 py-0.5 text-xs text-background">Reference</span>
-      </div>
-      <label className="flex items-center gap-3 text-xs text-muted-foreground">
-        Wipe
-        <input type="range" min={0} max={100} value={split} onChange={(e) => setSplit(Number(e.target.value))} className="flex-1 accent-primary" aria-label="Comparison wipe position" />
-      </label>
     </div>
   )
 }

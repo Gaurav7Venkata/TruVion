@@ -2,23 +2,14 @@
 
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { FilePlus2, FolderSearch, Loader2, ShieldAlert } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
-import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
-import { OriginBadge } from '@/components/truvion/badges'
 import { EmptyState, PageHeader, Panel } from '@/components/truvion/page'
-import { DEMO_ACTIVITY, DEMO_CONTENT_MIX } from '@/lib/demo-data'
 import { fetchInvestigationsHistory } from '@/lib/orchestrator'
 import { useSettings } from '@/lib/store'
 import type { Investigation } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { InvestigationTable } from './investigation-table'
-
-const activityConfig = {
-  investigations: { label: 'Investigations', color: 'var(--primary)' },
-  flagged: { label: 'Flagged', color: 'var(--lavender)' },
-} satisfies ChartConfig
 
 export function DashboardView() {
   const settings = useSettings()
@@ -66,7 +57,7 @@ export function DashboardView() {
     <>
       <PageHeader
         title="Overview"
-        description="Persisted investigations from the TruVion backend. Charts below the fold remain labelled sample data."
+        description="Persisted investigations from the TruVion backend."
         actions={
           <Link href="/investigate" className={cn(buttonVariants(), 'h-9')}>
             <FilePlus2 className="size-4" aria-hidden="true" />
@@ -109,36 +100,6 @@ export function DashboardView() {
           <InvestigationTable items={items.slice(0, 6)} />
         )}
       </Panel>
-
-      <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
-        <Panel title="Weekly verification activity" actions={<OriginBadge origin="demo" />} description="Illustrative sample — not your data.">
-          <ChartContainer config={activityConfig} className="h-64 w-full">
-            <BarChart data={DEMO_ACTIVITY} margin={{ left: -20 }}>
-              <CartesianGrid vertical={false} />
-              <XAxis dataKey="day" tickLine={false} axisLine={false} />
-              <YAxis tickLine={false} axisLine={false} />
-              <ChartTooltip content={<ChartTooltipContent />} />
-              <Bar dataKey="investigations" fill="var(--color-investigations)" radius={4} />
-              <Bar dataKey="flagged" fill="var(--color-flagged)" radius={4} />
-            </BarChart>
-          </ChartContainer>
-        </Panel>
-        <Panel title="Content mix" actions={<OriginBadge origin="demo" />} description="Share of investigations by modality.">
-          <ul className="flex flex-col gap-4">
-            {DEMO_CONTENT_MIX.map((m) => (
-              <li key={m.type} className="flex flex-col gap-1.5">
-                <div className="flex justify-between text-sm">
-                  <span>{m.type}</span>
-                  <span className="font-mono text-xs text-muted-foreground">{m.value}%</span>
-                </div>
-                <div className="h-2 overflow-hidden rounded-full bg-secondary">
-                  <div className="h-full rounded-full bg-primary" style={{ width: `${m.value}%` }} />
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Panel>
-      </div>
     </>
   )
 }

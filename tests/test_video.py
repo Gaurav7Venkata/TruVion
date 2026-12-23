@@ -151,7 +151,8 @@ class TestVideoAnalysis(unittest.TestCase):
             ai_detector=_SeqAIDetector(scores=[0.91, 0.88, 0.95]),
         )
         self.assertTrue(all(not f["face_detected"] and f["face_status"] == "skipped" for f in res["frame_results"]))
-        self.assertEqual(res["agent_assessment"]["outcome"], "Potentially AI-Generated")
+        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+        self.assertIn("do not prove the entire video is ai-generated", res["agent_assessment"]["summary"].lower())
 
 
 if __name__ == "__main__":

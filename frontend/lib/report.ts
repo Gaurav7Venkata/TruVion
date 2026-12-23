@@ -89,9 +89,11 @@ export async function downloadPdf(inv: Investigation) {
   heading('3. Final assessment')
   para(`${inv.assessment?.classification ?? 'Pending'} — ${inv.assessment?.summary ?? ''}`)
   inv.assessment &&
-    Object.values(inv.assessment.dimensions).forEach((d) =>
-      para(`• ${d.label}: ${d.display} — ${d.note} [${ORIGIN_LABEL[d.origin]}]`),
-    )
+    Object.values(inv.assessment.dimensions)
+      .filter((d): d is NonNullable<typeof d> => Boolean(d))
+      .forEach((d) =>
+        para(`• ${d.label}: ${d.display} — ${d.note} [${ORIGIN_LABEL[d.origin]}]`),
+      )
 
   heading('4. Agent findings')
   inv.agents.forEach((a) => {

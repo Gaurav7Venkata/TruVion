@@ -20,12 +20,10 @@ import type { AnalysisOption } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const OPTIONS: { id: AnalysisOption; label: string; hint: string }[] = [
-  { id: 'full', label: 'Full investigation', hint: 'Run every agent' },
-  { id: 'detection', label: 'Deepfake detection', hint: 'Requires a connected model' },
-  { id: 'source', label: 'Source discovery', hint: 'Requires a search provider' },
-  { id: 'metadata', label: 'Metadata analysis', hint: 'Runs locally' },
-  { id: 'provenance', label: 'Provenance verification', hint: 'C2PA scan runs locally' },
-  { id: 'cross', label: 'Cross-source verification', hint: 'Uses discovered sources' },
+  { id: 'full', label: 'Full investigation', hint: 'Run every available check' },
+  { id: 'detection', label: 'Deepfake & AI detection', hint: 'Requires Live backend mode' },
+  { id: 'metadata', label: 'Metadata analysis', hint: 'SHA-256 and EXIF inspection' },
+  { id: 'provenance', label: 'Provenance verification', hint: 'Preliminary C2PA marker scan' },
 ]
 
 export function NewInvestigation({ initialTab }: { initialTab: 'upload' | 'demo' }) {

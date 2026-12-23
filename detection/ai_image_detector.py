@@ -37,7 +37,10 @@ class AIImageDetector:
         self.low_threshold = low_threshold
         self.high_threshold = high_threshold
         self.processor = AutoImageProcessor.from_pretrained(model_id)
-        self.model = AutoModelForImageClassification.from_pretrained(model_id)
+        self.model = AutoModelForImageClassification.from_pretrained(
+            model_id,
+            low_cpu_mem_usage=True,
+        )
         self.model.to(self.device)
         self.model.eval()
 
@@ -57,6 +60,7 @@ class AIImageDetector:
 
         ai_score = float(probs[self.ai_idx].item())
         human_score = float(probs[self.hum_idx].item())
+        del inputs, logits, probs, pil_img
 
         return {
             "model": self.model_id,

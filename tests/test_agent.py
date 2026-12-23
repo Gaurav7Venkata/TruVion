@@ -86,7 +86,8 @@ class TestDualDetectorAgentWorkflow(unittest.TestCase):
         self.assertEqual(res["status"], "no_face_detected")
         self.assertIsNone(res["detection"])
         self.assertEqual(res["ai_detection"]["ai_score"], 0.92)
-        self.assertEqual(res["agent_assessment"]["outcome"], "Potentially AI-Generated")
+        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+        self.assertIn("verification", res["agent_assessment"]["summary"].lower())
         statuses = {s["tool"]: s["status"] for s in res["agent_assessment"]["tool_trace"]}
         self.assertEqual(statuses["deepfake_detection"], "skipped")
         self.assertEqual(statuses["ai_image_detection"], "completed")
@@ -110,6 +111,36 @@ class TestDualDetectorAgentWorkflow(unittest.TestCase):
             ai_detector=_FakeAIDetector(ai_score=0.10),
         )
         self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+
+    def test_conflicting_low_face_and_high_ai_is_inconclusive(self):
+        res = run_image_agent(
+            _FakeFacePredictor(bbox=[0, 0, 64, 64], score=0.001),
+            self.img_rgb,
+            "conflict.png",
+            image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.999),
+        )
+        self.assertEqual(res["detection"]["fake_score"], 0.001)
+        self.assertEqual(res["ai_detection"]["ai_score"], 0.999)
+        self.assertEqual(res["agent_assessment"]["outcome"], "Inconclusive")
+        summary_lower = res["agent_assessment"]["summary"].lower()
+        self.assertIn("conflicting", summary_lower)
+        self.assertIn("does not establish authenticity", summary_lower)
+
+    def test_both_detectors_elevated_potentially_manipulated_notes_both(self):
+        res = run_image_agent(
+            _FakeFacePredictor(bbox=[0, 0, 64, 64], score=0.88),
+            self.img_rgb,
+            "both_high.png",
+            image_bytes=self.raw_png,
+            ai_detector=_FakeAIDetector(ai_score=0.92),
+        )
+        self.assertEqual(res["detection"]["fake_score"], 0.88)
+        self.assertEqual(res["ai_detection"]["ai_score"], 0.92)
+        self.assertEqual(res["agent_assessment"]["outcome"], "Potentially Manipulated")
+        summary_lower = res["agent_assessment"]["summary"].lower()
+        self.assertIn("ai-generation score", summary_lower)
+        self.assertIn("corroboration", summary_lower)
 
     def test_one_detector_failing_does_not_block_other_and_is_inconclusive(self):
         res = run_image_agent(

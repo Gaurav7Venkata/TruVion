@@ -7,6 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/tmp/cache/huggingface \
     YOLO_CONFIG_DIR=/tmp/cache/ultralytics \
     YOLO_AUTOINSTALL=false \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    LOW_MEMORY_MODE=true \
     TMPDIR=/tmp \
     PORT=8000
 

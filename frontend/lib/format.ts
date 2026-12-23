@@ -36,6 +36,10 @@ export function shortHash(hash?: string) {
   return `${hash.slice(0, 10)}…${hash.slice(-8)}`
 }
 
+export function formatModelScore(rawScore: number): string {
+  return `${(rawScore * 100).toFixed(2)} / 100`
+}
+
 export function newInvestigationId() {
   const rand = Math.random().toString(36).slice(2, 7).toUpperCase()
   const date = new Date().toISOString().slice(2, 10).replace(/-/g, '')

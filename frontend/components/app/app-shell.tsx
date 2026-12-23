@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useState } from 'react'
-import { FilePlus2, FileText, History, LayoutDashboard, Menu, Radar, Search, Settings, Sparkles, X } from 'lucide-react'
+import { FilePlus2, FileText, History, LayoutDashboard, Menu, Settings, X } from 'lucide-react'
 import { Logo } from '@/components/truvion/logo'
 import { useInvestigations, useSettings } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -12,10 +12,7 @@ const NAV = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
   { href: '/investigate', label: 'New Investigation', icon: FilePlus2 },
   { href: '/history', label: 'Investigation History', icon: History, match: ['/investigation', '/forensics', '/comparison'] },
-  { href: '/sourcetrace', label: 'SourceTrace', icon: Search },
-  { href: '/intelligence', label: 'Threat Intelligence', icon: Radar },
   { href: '/reports', label: 'Verification Reports', icon: FileText },
-  { href: '/assistant', label: 'Truvion Intelligence', icon: Sparkles },
   { href: '/settings', label: 'Settings', icon: Settings },
 ]
 

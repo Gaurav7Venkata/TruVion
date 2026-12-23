@@ -15,18 +15,23 @@ export function SiteHeader() {
         <a href="#stack" className="transition-colors hover:text-foreground">Technology</a>
         <Link href="/dashboard" className="transition-colors hover:text-foreground">Dashboard</Link>
       </nav>
-      <Link href="/investigate" className={cn(buttonVariants(), 'h-10 rounded-lg px-5')}>
-        Start Investigation
-      </Link>
     </header>
   )
 }
 
 export function Hero() {
   return (
-    <section className="hero-glow relative overflow-hidden">
+    <section className="relative overflow-hidden bg-white">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 z-0 h-full bg-top bg-no-repeat"
+        style={{
+          backgroundImage: "url('/truvion-landing-reference.webp')",
+          backgroundSize: "100% auto",
+        }}
+      />
       <SiteHeader />
-      <div className="mx-auto flex max-w-5xl flex-col items-center gap-6 px-6 pt-16 pb-16 text-center md:pt-24">
+      <div className="relative z-10 mx-auto flex max-w-5xl flex-col items-center gap-6 px-6 pt-16 pb-16 text-center md:pt-24">
         <span className="inline-flex items-center gap-2 rounded-full border border-border bg-background/80 px-3 py-1 text-xs font-medium text-muted-foreground backdrop-blur animate-fade-up">
           <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
           Agentic digital trust &amp; media verification
@@ -48,7 +53,7 @@ export function Hero() {
           </Link>
         </div>
       </div>
-      <div className="mx-auto max-w-5xl px-6 pb-24 animate-fade-up [animation-delay:320ms]">
+      <div className="relative z-10 mx-auto max-w-5xl px-6 pb-24 animate-fade-up [animation-delay:320ms]">
         <ScanVisual />
       </div>
     </section>

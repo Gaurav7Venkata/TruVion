@@ -119,9 +119,8 @@ export function SiteFooter() {
         <nav aria-label="Footer" className="grid grid-cols-2 gap-x-12 gap-y-2 text-sm">
           <Link href="/dashboard" className="text-muted-foreground hover:text-foreground">Dashboard</Link>
           <Link href="/investigate" className="text-muted-foreground hover:text-foreground">New investigation</Link>
-          <Link href="/sourcetrace" className="text-muted-foreground hover:text-foreground">SourceTrace</Link>
+          <Link href="/history" className="text-muted-foreground hover:text-foreground">History</Link>
           <Link href="/reports" className="text-muted-foreground hover:text-foreground">Reports</Link>
-          <Link href="/intelligence" className="text-muted-foreground hover:text-foreground">Threat intelligence</Link>
           <Link href="/settings" className="text-muted-foreground hover:text-foreground">Settings</Link>
         </nav>
       </div>

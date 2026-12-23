@@ -72,6 +72,9 @@ export interface SourceMatch {
   sha256?: string
   isEarliest?: boolean
   origin: DataOrigin
+  matchLabel?: string
+  sourceType?: string
+  limitation?: string
 }
 
 export type C2paStatus = 'not-checked' | 'not-found' | 'manifest-detected' | 'verified' | 'invalid'
@@ -115,10 +118,10 @@ export interface Assessment {
   dimensions: {
     aiLikelihood: ScoreDimension
     aiGeneration?: ScoreDimension
-    sourceMatch: ScoreDimension
+    sourceMatch?: ScoreDimension
     provenance: ScoreDimension
     metadata: ScoreDimension
-    credibility: ScoreDimension
+    credibility?: ScoreDimension
   }
   evidence: string[]
   limitations?: string[]

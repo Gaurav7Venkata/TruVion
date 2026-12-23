@@ -11,7 +11,7 @@ import {
   sha256Hex,
   sniffType,
 } from './forensics'
-import { newInvestigationId } from './format'
+import { formatModelScore, newInvestigationId } from './format'
 import { investigationStore } from './store'
 import type {
   AgentId,
@@ -22,6 +22,7 @@ import type {
   Finding,
   Investigation,
   Modality,
+  SourceMatch,
 } from './types'
 
 export const AGENTS: { id: AgentId; name: string; description: string }[] = [
@@ -391,6 +392,7 @@ interface BackendAnalyzeResponse {
   filename: string
   status: 'analysis_complete' | 'no_face_detected' | 'detection_failed'
   message?: string
+  sources?: SourceMatch[]
   detection: {
     model: string
     fake_score: number
@@ -489,6 +491,25 @@ function mapBackendOutcome(
   if (outcome === 'Likely Authentic') return 'LIKELY AUTHENTIC'
   if (outcome === 'Potentially Manipulated' || outcome === 'Potentially AI-Generated') return 'SUSPICIOUS'
   return 'INCONCLUSIVE'
+}
+
+function buildDetectorConflicts(
+  faceScore: number | null | undefined,
+  aiScore: number | null | undefined,
+): string[] {
+  if (
+    faceScore !== null &&
+    faceScore !== undefined &&
+    aiScore !== null &&
+    aiScore !== undefined &&
+    faceScore <= 0.3 &&
+    aiScore >= 0.75
+  ) {
+    return [
+      'Detector disagreement: face deepfake score is low while full-image AI-generation score is elevated. A low face-manipulation score does not establish authenticity, and the uncorroborated AI-image signal requires further verification.',
+    ]
+  }
+  return []
 }
 
 export async function runLiveInvestigation(
@@ -597,8 +618,8 @@ export async function runLiveInvestigation(
       })
       if (data.detection) {
         findings.push({
-          label: 'Model fake score',
-          value: `${data.detection.fake_score.toFixed(6)} (${data.detection.interpretation}, uncalibrated)`,
+          label: 'Raw model score (uncalibrated)',
+          value: `${formatModelScore(data.detection.fake_score)} (${data.detection.interpretation})`,
           origin: 'external',
           severity:
             data.detection.fake_score >= 0.7
@@ -610,8 +631,8 @@ export async function runLiveInvestigation(
       }
     } else if (step.tool === 'ai_image_detection' && data.ai_detection) {
       findings.push({
-        label: 'Full-image AI score',
-        value: `${data.ai_detection.ai_score.toFixed(6)} (${data.ai_detection.interpretation}, uncalibrated)`,
+        label: 'Raw model score (uncalibrated)',
+        value: `${formatModelScore(data.ai_detection.ai_score)} (${data.ai_detection.interpretation})`,
         origin: 'external',
         severity:
           data.ai_detection.ai_score >= 0.75
@@ -621,8 +642,8 @@ export async function runLiveInvestigation(
               : 'info',
       })
       findings.push({
-        label: 'Human-created score',
-        value: `${data.ai_detection.human_score.toFixed(6)} (label: ${data.ai_detection.predicted_label})`,
+        label: 'Raw human-class score (uncalibrated)',
+        value: `${formatModelScore(data.ai_detection.human_score)} (label: ${data.ai_detection.predicted_label})`,
         origin: 'external',
         severity: 'info',
       })
@@ -658,41 +679,34 @@ export async function runLiveInvestigation(
     dimensions: {
       aiLikelihood: detection
         ? {
-            label: 'Face deepfake score',
+            label: 'Face Manipulation Score',
             value: detection.fake_score,
-            display: detection.fake_score.toFixed(4),
-            note: `${detection.model} (cropped face) · ${detection.interpretation} (uncalibrated).`,
+            display: formatModelScore(detection.fake_score),
+            note: `Raw model score (uncalibrated) · ${detection.model} (cropped face): ${detection.interpretation}. Higher = stronger face-manipulation signal; lower = stronger real-face signal. Independent signal, not a calibrated probability—do not compare directly with AI-Generation Score.`,
             origin: 'external',
           }
         : {
-            label: 'Face deepfake score',
+            label: 'Face Manipulation Score',
             value: null,
             display: faceStep?.status === 'failed' ? 'Failed' : 'Skipped (no face)',
-            note: faceStep?.detail ?? data.message ?? 'Face deepfake classification did not run.',
+            note: faceStep?.detail ?? data.message ?? 'Face manipulation classification did not run.',
             origin: 'not-configured',
           },
       aiGeneration: aiDetection
         ? {
-            label: 'AI-image score',
+            label: 'AI-Generation Score',
             value: aiDetection.ai_score,
-            display: aiDetection.ai_score.toFixed(4),
-            note: `${aiDetection.model} (full image) · ${aiDetection.interpretation} (uncalibrated).`,
+            display: formatModelScore(aiDetection.ai_score),
+            note: `Raw model score (uncalibrated) · ${aiDetection.model} (full image): ${aiDetection.interpretation}. Higher = stronger AI-generation signal; lower = stronger human-image signal. Independent signal, not a calibrated probability—do not compare directly with Face Manipulation Score.`,
             origin: 'external',
           }
         : {
-            label: 'AI-image score',
+            label: 'AI-Generation Score',
             value: null,
             display: aiStep?.status === 'failed' ? 'Failed' : 'Skipped',
             note: aiStep?.detail ?? 'Full-image AI-generation detection did not run.',
             origin: 'not-configured',
           },
-      sourceMatch: {
-        label: 'Source discovery',
-        value: null,
-        display: 'Not connected',
-        note: 'External source discovery is not connected in this version.',
-        origin: 'not-configured',
-      },
       provenance: {
         label: 'C2PA preliminary scan',
         value: null,
@@ -707,18 +721,16 @@ export async function runLiveInvestigation(
         note: meta?.observations?.[0] ?? 'Metadata extraction did not complete.',
         origin: meta ? 'real' : 'not-configured',
       },
-      credibility: {
-        label: 'Source credibility',
-        value: null,
-        display: 'Not connected',
-        note: 'No external sources to evaluate.',
-        origin: 'not-configured',
-      },
     },
     evidence: data.agent_assessment.evidence,
     limitations: data.agent_assessment.limitations,
-    conflicts: hashMatch === false ? ['The file does not match the supplied trusted SHA-256 hash.'] : [],
-    unresolved: data.agent_assessment.unresolved,
+    conflicts: [
+      ...(hashMatch === false ? ['The file does not match the supplied trusted SHA-256 hash.'] : []),
+      ...buildDetectorConflicts(detection?.fake_score ?? null, aiDetection?.ai_score ?? null),
+    ],
+    unresolved: data.agent_assessment.unresolved.filter(
+      (item) => !item.toLowerCase().includes('external source discovery'),
+    ),
     nextSteps: [
       'Review the model score alongside the provisional threshold and calibration limitations.',
       'Request original Content Credentials (C2PA) or a trusted hash if provenance is required.',
@@ -784,7 +796,7 @@ function storeLiveVideoInvestigation(
         findings.push({
           label: `t=${f.timestamp_sec}s (frame ${f.frame_index})`,
           value: f.face_status === 'completed' && f.face_fake_score !== null
-            ? `Face score: ${f.face_fake_score.toFixed(4)} (${f.face_fake_score >= 0.7 ? 'flagged' : 'low'})`
+            ? `Raw model score (uncalibrated): ${formatModelScore(f.face_fake_score)} (${f.face_fake_score >= 0.7 ? 'flagged' : 'low'})`
             : `Status: ${f.face_status} (no face)`,
           origin: 'external',
           severity: f.face_fake_score !== null && f.face_fake_score >= 0.7 ? 'warning' : 'info',
@@ -795,7 +807,7 @@ function storeLiveVideoInvestigation(
         findings.push({
           label: `t=${f.timestamp_sec}s (frame ${f.frame_index})`,
           value: f.ai_status === 'completed' && f.ai_score !== null
-            ? `AI score: ${f.ai_score.toFixed(4)} (${f.ai_score >= 0.75 ? 'flagged' : 'low'})`
+            ? `Raw model score (uncalibrated): ${formatModelScore(f.ai_score)} (${f.ai_score >= 0.75 ? 'flagged' : 'low'})`
             : `Status: ${f.ai_status}`,
           origin: 'external',
           severity: f.ai_score !== null && f.ai_score >= 0.75 ? 'warning' : 'info',
@@ -828,25 +840,18 @@ function storeLiveVideoInvestigation(
     confidenceNote: data.agent_assessment.confidence_note,
     dimensions: {
       aiLikelihood: {
-        label: 'Face deepfake (frames)',
+        label: 'Face Manipulation Score (frames)',
         value: null,
         display: faceCompleted.length > 0 ? `${faceFlagged.length}/${faceCompleted.length} flagged` : 'Skipped (no faces)',
-        note: `MS-EffGCViT B0 on ${faceCompleted.length}/${data.frame_results.length} sampled frames (never averaged).`,
+        note: `Raw model score (uncalibrated) · MS-EffGCViT B0 on ${faceCompleted.length}/${data.frame_results.length} sampled frames. Higher = stronger face-manipulation signal; lower = stronger real-face signal. Independent signal, never averaged.`,
         origin: faceCompleted.length > 0 ? 'external' : 'not-configured',
       },
       aiGeneration: {
-        label: 'AI-image (frames)',
+        label: 'AI-Generation Score (frames)',
         value: null,
         display: aiCompleted.length > 0 ? `${aiFlagged.length}/${aiCompleted.length} flagged` : 'Unavailable',
-        note: `Ateeqq/ai-vs-human-image-detector on ${aiCompleted.length}/${data.frame_results.length} sampled frames.`,
+        note: `Raw model score (uncalibrated) · Ateeqq/ai-vs-human-image-detector on ${aiCompleted.length}/${data.frame_results.length} sampled frames. Higher = stronger AI-generation signal; lower = stronger human-image signal. Independent signal, never averaged.`,
         origin: aiCompleted.length > 0 ? 'external' : 'not-configured',
-      },
-      sourceMatch: {
-        label: 'Source discovery',
-        value: null,
-        display: 'Not connected',
-        note: 'External source discovery is not connected.',
-        origin: 'not-configured',
       },
       provenance: {
         label: 'Video provenance',
@@ -862,18 +867,13 @@ function storeLiveVideoInvestigation(
         note: `Sampled at ${vm.sample_interval_sec}s intervals (max ${vm.max_frames}).`,
         origin: 'real',
       },
-      credibility: {
-        label: 'Source credibility',
-        value: null,
-        display: 'Not connected',
-        note: 'No external sources to evaluate.',
-        origin: 'not-configured',
-      },
     },
     evidence: data.agent_assessment.evidence,
     limitations: data.agent_assessment.limitations,
     conflicts: hashMatch === false ? ['The file does not match the supplied trusted SHA-256 hash.'] : [],
-    unresolved: data.agent_assessment.unresolved,
+    unresolved: data.agent_assessment.unresolved.filter(
+      (item) => !item.toLowerCase().includes('external source discovery'),
+    ),
     nextSteps: [
       'Inspect per-frame findings inside the Agent pipeline for timestamp-level details.',
       'Remember that frame-based sampling does not inspect every frame or audio tracks.',
@@ -914,7 +914,17 @@ interface PersistedInvestigationSummary {
 }
 
 interface PersistedInvestigationDetail extends PersistedInvestigationSummary {
-  report: BackendAnalyzeResponse | BackendVideoResponse
+  media_url?: string | null
+  media_mime?: string | null
+  report: (BackendAnalyzeResponse | BackendVideoResponse) & {
+    media_storage?: {
+      bucket: string
+      path: string
+      mime_type: string
+      filename: string
+      size: number
+    }
+  }
 }
 
 function mapPersistedSummary(row: PersistedInvestigationSummary): Investigation {
@@ -938,11 +948,9 @@ function mapPersistedSummary(row: PersistedInvestigationSummary): Investigation 
       backendOutcome: row.result as Assessment['backendOutcome'],
       summary: '',
       dimensions: {
-        aiLikelihood: { label: 'Face deepfake score', value: null, display: '—', note: '', origin: 'external' },
-        sourceMatch: { label: 'Source discovery', value: null, display: 'Not connected', note: '', origin: 'not-configured' },
+        aiLikelihood: { label: 'Face Manipulation Score', value: null, display: '—', note: 'Raw model score (uncalibrated)', origin: 'external' },
         provenance: { label: 'Provenance', value: null, display: '—', note: '', origin: 'real' },
         metadata: { label: 'Metadata', value: null, display: '—', note: '', origin: 'real' },
-        credibility: { label: 'Source credibility', value: null, display: 'Not connected', note: '', origin: 'not-configured' },
       },
       evidence: [],
       conflicts: [],
@@ -998,19 +1006,20 @@ export async function fetchInvestigationById(apiUrl: string, id: string): Promis
       mode: 'live',
       filename: detail.filename,
       modality: 'video',
-      mimeType: 'video/*',
-      size: 0,
+      mimeType: detail.media_mime ?? 'video/*',
+      size: report.media_storage?.size ?? 0,
       createdAt,
       status: 'completed',
       backendStatus: detail.status,
+      previewUrl: detail.media_url ?? undefined,
       options: ['full'],
       sources: [],
       metadata: {
         filename: detail.filename,
-        declaredMime: 'video/*',
-        detectedType: 'video/*',
+        declaredMime: detail.media_mime ?? 'video/*',
+        detectedType: detail.media_mime ?? 'video/*',
         extensionMatchesContent: true,
-        size: 0,
+        size: report.media_storage?.size ?? 0,
         sha256: vm.sha256,
         width: vm.width ?? undefined,
         height: vm.height ?? undefined,
@@ -1034,28 +1043,28 @@ export async function fetchInvestigationById(apiUrl: string, id: string): Promis
         confidenceNote: report.agent_assessment.confidence_note,
         dimensions: {
           aiLikelihood: {
-            label: 'Face deepfake (frames)',
+            label: 'Face Manipulation Score (frames)',
             value: null,
             display: faceCompleted.length > 0 ? `${faceFlagged.length}/${faceCompleted.length} flagged` : 'Skipped (no faces)',
-            note: `MS-EffGCViT B0 on ${faceCompleted.length}/${report.frame_results.length} sampled frames.`,
+            note: `Raw model score (uncalibrated) · MS-EffGCViT B0 on ${faceCompleted.length}/${report.frame_results.length} sampled frames. Higher = stronger face-manipulation signal; lower = stronger real-face signal. Independent signal, never averaged.`,
             origin: faceCompleted.length > 0 ? 'external' : 'not-configured',
           },
           aiGeneration: {
-            label: 'AI-image (frames)',
+            label: 'AI-Generation Score (frames)',
             value: null,
             display: aiCompleted.length > 0 ? `${aiFlagged.length}/${aiCompleted.length} flagged` : 'Unavailable',
-            note: `Ateeqq/ai-vs-human-image-detector on ${aiCompleted.length}/${report.frame_results.length} sampled frames.`,
+            note: `Raw model score (uncalibrated) · Ateeqq/ai-vs-human-image-detector on ${aiCompleted.length}/${report.frame_results.length} sampled frames. Higher = stronger AI-generation signal; lower = stronger human-image signal. Independent signal, never averaged.`,
             origin: aiCompleted.length > 0 ? 'external' : 'not-configured',
           },
-          sourceMatch: { label: 'Source discovery', value: null, display: 'Not connected', note: 'External source discovery is not connected.', origin: 'not-configured' },
           provenance: { label: 'Video provenance', value: null, display: 'Not checked', note: 'Video C2PA provenance is not checked.', origin: 'not-configured' },
           metadata: { label: 'Sampled frames', value: null, display: `${report.frame_results.length} frame(s)`, note: `Sampled at ${vm.sample_interval_sec}s intervals.`, origin: 'real' },
-          credibility: { label: 'Source credibility', value: null, display: 'Not connected', note: 'No external sources to evaluate.', origin: 'not-configured' },
         },
         evidence: report.agent_assessment.evidence,
         limitations: report.agent_assessment.limitations,
         conflicts: [],
-        unresolved: report.agent_assessment.unresolved,
+        unresolved: report.agent_assessment.unresolved.filter(
+          (item) => !item.toLowerCase().includes('external source discovery'),
+        ),
         nextSteps: ['Inspect per-frame findings inside the Agent pipeline for timestamp-level details.'],
         methodology: 'TruVion samples representative video frames and evaluates each frame independently using both detectors without averaging scores.',
       },
@@ -1071,24 +1080,28 @@ export async function fetchInvestigationById(apiUrl: string, id: string): Promis
   const faceStep = imgReport.agent_assessment.tool_trace.find((s) => s.tool === 'deepfake_detection')
   const cameraDesc = [meta?.camera?.make, meta?.camera?.model].filter(Boolean).join(' ')
 
+  const savedSources = imgReport.sources ?? []
+  const topSource = savedSources[0]
+
   return {
     id: detail.id,
     mode: 'live',
     filename: detail.filename,
     modality: 'image',
-    mimeType: meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*',
-    size: 0,
+    mimeType: detail.media_mime ?? (meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*'),
+    size: detail.report.media_storage?.size ?? 0,
     createdAt,
     status: 'completed',
     backendStatus: detail.status,
+    previewUrl: detail.media_url ?? undefined,
     options: ['full'],
-    sources: [],
+    sources: savedSources,
     metadata: {
       filename: detail.filename,
-      declaredMime: meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*',
+      declaredMime: detail.media_mime ?? (meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*'),
       detectedType: meta?.format ? `image/${meta.format.toLowerCase()}` : 'image/*',
       extensionMatchesContent: true,
-      size: 0,
+      size: detail.report.media_storage?.size ?? 0,
       sha256: meta?.sha256 ?? '',
       width: meta?.width ?? undefined,
       height: meta?.height ?? undefined,
@@ -1124,20 +1137,31 @@ export async function fetchInvestigationById(apiUrl: string, id: string): Promis
       confidenceNote: imgReport.agent_assessment.confidence_note,
       dimensions: {
         aiLikelihood: detection
-          ? { label: 'Face deepfake score', value: detection.fake_score, display: detection.fake_score.toFixed(4), note: `${detection.model} (cropped face) · ${detection.interpretation} (uncalibrated).`, origin: 'external' }
-          : { label: 'Face deepfake score', value: null, display: faceStep?.status === 'failed' ? 'Failed' : 'Skipped (no face)', note: faceStep?.detail ?? imgReport.message ?? 'Face deepfake classification did not run.', origin: 'not-configured' },
+          ? { label: 'Face Manipulation Score', value: detection.fake_score, display: formatModelScore(detection.fake_score), note: `Raw model score (uncalibrated) · ${detection.model} (cropped face): ${detection.interpretation}. Higher = stronger face-manipulation signal; lower = stronger real-face signal. Independent signal, not a calibrated probability—do not compare directly with AI-Generation Score.`, origin: 'external' }
+          : { label: 'Face Manipulation Score', value: null, display: faceStep?.status === 'failed' ? 'Failed' : 'Skipped (no face)', note: faceStep?.detail ?? imgReport.message ?? 'Face manipulation classification did not run.', origin: 'not-configured' },
         aiGeneration: aiDetection
-          ? { label: 'AI-image score', value: aiDetection.ai_score, display: aiDetection.ai_score.toFixed(4), note: `${aiDetection.model} (full image) · ${aiDetection.interpretation} (uncalibrated).`, origin: 'external' }
-          : { label: 'AI-image score', value: null, display: aiStep?.status === 'failed' ? 'Failed' : 'Skipped', note: aiStep?.detail ?? 'Full-image AI-generation detection did not run.', origin: 'not-configured' },
-        sourceMatch: { label: 'Source discovery', value: null, display: 'Not connected', note: 'External source discovery is not connected.', origin: 'not-configured' },
+          ? { label: 'AI-Generation Score', value: aiDetection.ai_score, display: formatModelScore(aiDetection.ai_score), note: `Raw model score (uncalibrated) · ${aiDetection.model} (full image): ${aiDetection.interpretation}. Higher = stronger AI-generation signal; lower = stronger human-image signal. Independent signal, not a calibrated probability—do not compare directly with Face Manipulation Score.`, origin: 'external' }
+          : { label: 'AI-Generation Score', value: null, display: aiStep?.status === 'failed' ? 'Failed' : 'Skipped', note: aiStep?.detail ?? 'Full-image AI-generation detection did not run.', origin: 'not-configured' },
+        ...(topSource
+          ? {
+              sourceMatch: {
+                label: 'User-supplied reference',
+                value: topSource.similarity,
+                display: `${Math.round(topSource.similarity * 100)}% (${topSource.matchLabel ?? topSource.status})`,
+                note: topSource.limitation ?? 'User-supplied local reference comparison.',
+                origin: 'real' as const,
+              },
+            }
+          : {}),
         provenance: { label: 'C2PA preliminary scan', value: null, display: c2pa?.status === 'manifest-detected' ? 'Marker detected (unverified)' : 'No markers found', note: c2pa?.detail ?? 'Preliminary C2PA scan did not complete.', origin: c2pa ? 'real' : 'not-configured' },
         metadata: { label: 'Metadata & EXIF', value: null, display: meta ? (meta.exif_present ? 'EXIF recorded' : 'No EXIF metadata') : 'Unavailable', note: meta?.observations?.[0] ?? 'Metadata extraction did not complete.', origin: meta ? 'real' : 'not-configured' },
-        credibility: { label: 'Source credibility', value: null, display: 'Not connected', note: 'No external sources to evaluate.', origin: 'not-configured' },
       },
       evidence: imgReport.agent_assessment.evidence,
       limitations: imgReport.agent_assessment.limitations,
-      conflicts: [],
-      unresolved: imgReport.agent_assessment.unresolved,
+      conflicts: buildDetectorConflicts(detection?.fake_score ?? null, aiDetection?.ai_score ?? null),
+      unresolved: imgReport.agent_assessment.unresolved.filter(
+        (item) => !item.toLowerCase().includes('external source discovery'),
+      ),
       nextSteps: ['Review the model scores alongside the provisional threshold and calibration limitations.'],
       methodology: 'TruVion combines deepfake detection, SHA-256/EXIF metadata extraction, and preliminary C2PA marker scanning through a deterministic evaluator.',
     },

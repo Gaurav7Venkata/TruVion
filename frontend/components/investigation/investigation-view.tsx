@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
-import { ArrowLeft, Copy, FileDown, FileJson, FileQuestion, Loader2, ShieldAlert, Sparkles } from 'lucide-react'
+import { ArrowLeft, Copy, FileDown, FileJson, FileQuestion, Loader2, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { ModeBadge } from '@/components/truvion/badges'
@@ -15,9 +15,9 @@ import type { Investigation } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { AgentPipeline } from './agent-pipeline'
 import { AssessmentDetails, AssessmentHeader, DimensionGrid } from './assessment'
-import { ComparisonViewer, KeyframeStrip, MediaPreview, MetadataList, SourceList } from './evidence'
+import { KeyframeStrip, MediaPreview, MetadataList } from './evidence'
 
-const TABS = ['Overview', 'Forensics', 'SourceTrace', 'Comparison'] as const
+const TABS = ['Overview', 'Forensics'] as const
 type Tab = (typeof TABS)[number]
 
 export function InvestigationView({ id }: { id: string }) {
@@ -131,7 +131,6 @@ export function InvestigationView({ id }: { id: string }) {
             className={cn('-mb-px border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors', tab === t ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}
           >
             {t}
-            {t === 'SourceTrace' && inv.sources.length > 0 && <span className="ml-1.5 text-xs text-muted-foreground">{inv.sources.length}</span>}
           </button>
         ))}
       </div>
@@ -161,15 +160,6 @@ export function InvestigationView({ id }: { id: string }) {
               <AssessmentDetails a={inv.assessment} />
             </Panel>
           )}
-          {inv.assessment && (
-            <Link href={`/assistant?investigation=${inv.id}`} className="flex items-center gap-3 rounded-xl border border-border bg-lavender-soft p-5 hover:border-lavender">
-              <Sparkles className="size-5 text-primary" aria-hidden="true" />
-              <span className="flex flex-col">
-                <span className="text-sm font-semibold">Ask Truvion Intelligence about this investigation</span>
-                <span className="text-xs text-muted-foreground">Answers are grounded in this report and say when evidence is missing.</span>
-              </span>
-            </Link>
-          )}
         </div>
       )}
 
@@ -188,25 +178,6 @@ export function InvestigationView({ id }: { id: string }) {
               </Panel>
             )}
           </div>
-        </div>
-      )}
-
-      {tab === 'SourceTrace' && (
-        <Panel title="Source timeline" description="Earlier appearances ordered by publication date, with credibility context.">
-          <SourceList sources={inv.sources} investigationMode={inv.mode} />
-        </Panel>
-      )}
-
-      {tab === 'Comparison' && (
-        <div className="flex flex-col gap-6">
-          <Panel title="Visual comparison" description="Drag the wipe to compare the upload with the closest reference. Highlighted regions mark detected differences.">
-            <ComparisonViewer inv={inv} />
-          </Panel>
-          {inv.keyframes && inv.keyframes.length > 0 && (
-            <Panel title="Frame-by-frame">
-              <KeyframeStrip frames={inv.keyframes} />
-            </Panel>
-          )}
         </div>
       )}
     </>

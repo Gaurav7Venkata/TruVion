@@ -32,6 +32,7 @@ def evaluate_evidence(
         ),
         "Detector scores are uncalibrated model outputs, not calibrated probabilities.",
         "Face deepfake detection and full-image AI-generation detection measure different signals and are never averaged.",
+        "Preliminary testing found false-positive AI-generation scores on two genuine sample photographs; broader validation is still required before treating Ateeqq scores as standalone proof.",
         "C2PA check is a preliminary marker scan only; cryptographic signature verification is not implemented.",
     ]
 
@@ -104,13 +105,29 @@ def evaluate_evidence(
             f"face-manipulation score ({face_score:.6f} >= {face_high_threshold} provisional threshold) on the detected face."
         )
         if ai_high:
-            summary += f" Full-image AI-generation score was also elevated ({ai_score:.6f})."
+            summary += (
+                f" Full-image AI-generation score was also elevated ({ai_score:.6f} >= {ai_high_threshold} provisional threshold); "
+                "both signals remain uncalibrated and require corroboration rather than serving as conclusive proof."
+            )
     elif ai_high:
-        outcome = "Potentially AI-Generated"
-        summary = (
-            f"Assessment is Potentially AI-Generated: {ai_detection['model']} produced an elevated uncalibrated "
-            f"AI-generation score ({ai_score:.6f} >= {ai_high_threshold} provisional threshold) on the full image. "
-            "This indicates potential synthetic image generation rather than a face-swap deepfake."
+        outcome = "Inconclusive"
+        if face_low:
+            summary = (
+                f"Assessment is Inconclusive due to conflicting detector signals: {ai_detection['model']} returned an elevated "
+                f"uncalibrated AI-generation score ({ai_score:.6f} >= {ai_high_threshold} provisional threshold), while "
+                f"MS-EffGCViT B0 returned a low face-manipulation score ({face_score:.6f} <= {face_low_threshold}). "
+                "A low face-manipulation score does not establish authenticity, and the uncorroborated AI-image signal "
+                "requires further verification."
+            )
+        else:
+            summary = (
+                f"Assessment is Inconclusive: {ai_detection['model']} returned an elevated uncalibrated AI-generation score "
+                f"({ai_score:.6f} >= {ai_high_threshold} provisional threshold) without corroborating face-manipulation or "
+                "provenance evidence. Preliminary testing found false positives on two genuine sample photographs; "
+                "broader validation and independent verification are required."
+            )
+        unresolved.append(
+            "Elevated full-image AI-generation signal requires independent verification (provenance, source check, or corroborating evidence)."
         )
     elif face_low and ai_low:
         outcome = "Likely Authentic"
@@ -221,8 +238,14 @@ def evaluate_video_evidence(
         outcome = "Potentially Manipulated"
         summary = (
             f"Assessment is Potentially Manipulated: {face_flagged} of {len(face_scores)} face-analysed "
-            f"sampled frames showed elevated face-manipulation signals (>= {face_high_threshold} provisional threshold)."
+            f"sampled frames (out of {total_sampled} sampled) showed elevated face-manipulation signals "
+            f"(>= {face_high_threshold} provisional threshold)."
         )
+        if ai_flagged >= 2:
+            summary += (
+                f" Additionally, {ai_flagged} of {len(ai_scores)} AI-analysed sampled frame(s) were flagged "
+                f"(>= {ai_high_threshold}); both signals remain uncalibrated and are not conclusive proof."
+            )
     elif face_flagged == 1:
         outcome = "Inconclusive"
         summary = (
@@ -230,10 +253,17 @@ def evaluate_video_evidence(
             "face-manipulation signal. A single suspicious frame is insufficient proof that the entire video is fake."
         )
     elif ai_flagged >= 2:
-        outcome = "Potentially AI-Generated"
+        outcome = "Inconclusive"
         summary = (
-            f"Assessment is Potentially AI-Generated: {ai_flagged} of {len(ai_scores)} sampled frames showed "
-            f"elevated full-image AI-generation signals (>= {ai_high_threshold} provisional threshold)."
+            f"Assessment is Inconclusive: {ai_flagged} of {len(ai_scores)} AI-analysed sampled frame(s) "
+            f"(out of {total_sampled} total sampled) showed elevated uncalibrated AI-generation signals "
+            f"(>= {ai_high_threshold} provisional threshold), while {face_flagged} of {len(face_scores)} "
+            "face-analysed frame(s) were flagged for facial manipulation. Flagged sampled frames do not prove "
+            "the entire video is AI-generated, and a low face-manipulation score does not establish authenticity; "
+            "further verification is required."
+        )
+        unresolved.append(
+            "Elevated per-frame AI-generation signals require independent verification; broader validation of the AI-image detector is still required."
         )
     elif ai_flagged == 1:
         outcome = "Inconclusive"
