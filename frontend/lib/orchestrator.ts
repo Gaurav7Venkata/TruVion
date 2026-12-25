@@ -11,8 +11,10 @@ import {
   sha256Hex,
   sniffType,
 } from './forensics'
+import { getAuthorizedHeadersForUrl, resolveSafeBackendUrl } from './backend-url'
 import { formatModelScore, newInvestigationId } from './format'
 import { investigationStore } from './store'
+import { getSupabaseAccessToken, getSupabaseBrowserClient } from './supabase'
 import type {
   AgentId,
   AgentRun,
@@ -512,6 +514,21 @@ function buildDetectorConflicts(
   return []
 }
 
+async function getAuthHeaders(apiUrl: string): Promise<Record<string, string>> {
+  return getAuthorizedHeadersForUrl(apiUrl, getSupabaseAccessToken)
+}
+
+async function handleUnauthorizedResponse(res: Response): Promise<void> {
+  if (res.status === 401) {
+    const supabase = getSupabaseBrowserClient()
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => undefined)
+    }
+    investigationStore.clear()
+    throw new Error('Your session has expired or is invalid. Please sign in again.')
+  }
+}
+
 export async function runLiveInvestigation(
   v: ValidatedFile,
   options: AnalysisOption[],
@@ -522,17 +539,20 @@ export async function runLiveInvestigation(
     throw new Error('Live backend currently supports images (JPG, PNG, WEBP, BMP) and videos (MP4, MOV, WEBM) only.')
   }
 
-  const base = apiUrl.replace(/\/$/, '')
+  const base = resolveSafeBackendUrl(apiUrl)
+  const authHeaders = await getAuthHeaders(apiUrl)
   const form = new FormData()
   form.append('file', v.file)
   const endpoint = v.modality === 'video' ? `${base}/api/analyze/video` : `${base}/api/analyze/image`
 
   let res: Response
   try {
-    res = await fetch(endpoint, { method: 'POST', body: form })
+    res = await fetch(endpoint, { method: 'POST', headers: authHeaders, body: form })
   } catch {
     throw new Error('Could not reach the TruVion backend. Verify the FastAPI server is running.')
   }
+
+  await handleUnauthorizedResponse(res)
 
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { detail?: unknown; message?: unknown }
@@ -893,7 +913,7 @@ function storeLiveVideoInvestigation(
 }
 
 export async function checkBackend(apiUrl: string): Promise<BackendHealth> {
-  const base = apiUrl.replace(/\/$/, '')
+  const base = resolveSafeBackendUrl(apiUrl)
   let res: Response
   try {
     res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(4000) })
@@ -962,13 +982,18 @@ function mapPersistedSummary(row: PersistedInvestigationSummary): Investigation 
 }
 
 export async function fetchInvestigationsHistory(apiUrl: string, limit = 20): Promise<Investigation[]> {
-  const base = apiUrl.replace(/\/$/, '')
+  const base = resolveSafeBackendUrl(apiUrl)
+  const authHeaders = await getAuthHeaders(apiUrl)
   let res: Response
   try {
-    res = await fetch(`${base}/api/investigations?limit=${limit}`, { signal: AbortSignal.timeout(8000) })
+    res = await fetch(`${base}/api/investigations?limit=${limit}`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(8000),
+    })
   } catch {
     throw new Error('Could not reach the TruVion backend to load investigation history.')
   }
+  await handleUnauthorizedResponse(res)
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { detail?: unknown }
     throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to load history (HTTP ${res.status}).`)
@@ -978,13 +1003,18 @@ export async function fetchInvestigationsHistory(apiUrl: string, limit = 20): Pr
 }
 
 export async function fetchInvestigationById(apiUrl: string, id: string): Promise<Investigation | null> {
-  const base = apiUrl.replace(/\/$/, '')
+  const base = resolveSafeBackendUrl(apiUrl)
+  const authHeaders = await getAuthHeaders(apiUrl)
   let res: Response
   try {
-    res = await fetch(`${base}/api/investigations/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(8000) })
+    res = await fetch(`${base}/api/investigations/${encodeURIComponent(id)}`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(8000),
+    })
   } catch {
     throw new Error('Could not reach the TruVion backend to load this investigation.')
   }
+  await handleUnauthorizedResponse(res)
   if (res.status === 404 || res.status === 400) return null
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { detail?: unknown }

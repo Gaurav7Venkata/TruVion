@@ -9,16 +9,20 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { PageHeader, Panel } from '@/components/truvion/page'
 import { checkBackend, type BackendHealth } from '@/lib/orchestrator'
+import { getConfiguredBackendUrl, isProductionEnv, isTrustedBackendUrl } from '@/lib/backend-url'
 import { investigationStore, settingsStore, useSettings } from '@/lib/store'
 
 export function SettingsView() {
   const settings = useSettings()
-  const [apiUrl, setApiUrl] = useState(settings.apiUrl)
+  const isProd = isProductionEnv()
+  const configuredUrl = getConfiguredBackendUrl()
+  const [apiUrl, setApiUrl] = useState(isProd ? configuredUrl : settings.apiUrl)
   const [checking, setChecking] = useState(false)
   const [health, setHealth] = useState<BackendHealth | null>(null)
   const [healthError, setHealthError] = useState<string | null>(null)
 
-  const urlValid = apiUrl === '' || /^https?:\/\/[^\s]+$/.test(apiUrl.trim())
+  const urlValid =
+    isProd || apiUrl === '' || (/^https?:\/\/[^\s]+$/.test(apiUrl.trim()) && isTrustedBackendUrl(apiUrl.trim()))
 
   async function test() {
     if (!apiUrl || !urlValid) return
@@ -43,21 +47,41 @@ export function SettingsView() {
           <div className="flex flex-col gap-2">
             <Label htmlFor="api-url">API base URL</Label>
             <div className="flex flex-col gap-2 sm:flex-row">
-              <Input id="api-url" value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} placeholder="https://truvion-api.example.com" className="font-mono text-sm" aria-invalid={!urlValid} />
+              <Input
+                id="api-url"
+                value={isProd ? configuredUrl : apiUrl}
+                onChange={(e) => setApiUrl(e.target.value)}
+                readOnly={isProd}
+                disabled={isProd}
+                placeholder="http://127.0.0.1:8000"
+                className="font-mono text-sm"
+                aria-invalid={!urlValid}
+              />
               <Button variant="outline" onClick={test} disabled={!apiUrl || !urlValid || checking}>
                 {checking && <Loader2 className="size-4 animate-spin" aria-hidden="true" />} Test connection
               </Button>
-              <Button
-                disabled={!urlValid}
-                onClick={() => {
-                  settingsStore.set({ apiUrl: apiUrl.trim() })
-                  toast.success(apiUrl ? 'Backend saved' : 'Switched to local analysis')
-                }}
-              >
-                Save
-              </Button>
+              {!isProd && (
+                <Button
+                  disabled={!urlValid}
+                  onClick={() => {
+                    settingsStore.set({ apiUrl: apiUrl.trim() })
+                    toast.success(apiUrl ? 'Backend saved' : 'Switched to local analysis')
+                  }}
+                >
+                  Save
+                </Button>
+              )}
             </div>
-            {!urlValid && <p className="text-xs text-destructive">Enter a full http(s) URL.</p>}
+            {isProd && (
+              <p className="text-xs text-muted-foreground">
+                Locked to the configured production backend (`NEXT_PUBLIC_TRUVION_API_URL`) to protect your session token.
+              </p>
+            )}
+            {!isProd && !urlValid && (
+              <p className="text-xs text-destructive">
+                Enter the configured backend URL or a local http://localhost / http://127.0.0.1 URL.
+              </p>
+            )}
           </div>
           {healthError && (
             <p role="alert" className="flex items-center gap-2 text-sm text-destructive">

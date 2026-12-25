@@ -80,13 +80,15 @@ def ensure_media_bucket() -> bool:
 
 
 def upload_investigation_media(
+    user_id: str,
     investigation_id: str,
     filename: str,
     media_bytes: bytes,
     mime_type: str,
 ) -> Optional[Dict[str, Any]]:
     """
-    Upload original image/video bytes to private Supabase Storage under <id>/<filename>.
+    Upload original image/video bytes to private Supabase Storage under
+    <user_id>/<investigation_id>/<filename>.
     Returns storage metadata dict or None on failure (never raises).
     """
     if not media_bytes:
@@ -95,9 +97,11 @@ def upload_investigation_media(
     if client is None:
         return None
     try:
+        normalized_user_id = str(uuid.UUID(str(user_id)))
+        normalized_inv_id = str(uuid.UUID(str(investigation_id)))
         ensure_media_bucket()
         safe_name = _sanitize_filename(filename)
-        storage_path = f"{investigation_id}/{safe_name}"
+        storage_path = f"{normalized_user_id}/{normalized_inv_id}/{safe_name}"
         client.storage.from_(MEDIA_BUCKET).upload(
             path=storage_path,
             file=media_bytes,
@@ -138,13 +142,15 @@ def create_signed_media_url(
 def save_investigation(
     media_type: str,
     report: Dict[str, Any],
+    user_id: str,
     media_bytes: Optional[bytes] = None,
     mime_type: Optional[str] = None,
 ) -> Optional[str]:
     """
-    Persist a completed analysis report to public.investigations and optionally
-    upload original media to private Supabase Storage. Never raises on failures.
+    Persist a completed analysis report to public.investigations scoped to user_id
+    and optionally upload original media to private Supabase Storage. Never raises on failures.
     """
+    normalized_user_id = str(uuid.UUID(str(user_id)))
     client = get_supabase_client()
     if client is None:
         return None
@@ -154,6 +160,7 @@ def save_investigation(
         filename = str(safe_report.get("filename") or "unknown")
         outcome = (safe_report.get("agent_assessment") or {}).get("outcome") or "Inconclusive"
         row = {
+            "user_id": normalized_user_id,
             "filename": filename,
             "media_type": media_type,
             "status": str(safe_report.get("status") or "unknown"),
@@ -170,6 +177,7 @@ def save_investigation(
         # Upload original media only once on creation; storage failure never corrupts the saved report.
         if media_bytes and mime_type and "media_storage" not in safe_report:
             media_meta = upload_investigation_media(
+                user_id=normalized_user_id,
                 investigation_id=investigation_id,
                 filename=filename,
                 media_bytes=media_bytes,
@@ -178,7 +186,13 @@ def save_investigation(
             if media_meta is not None:
                 safe_report["media_storage"] = media_meta
                 try:
-                    client.table("investigations").update({"report": safe_report}).eq("id", investigation_id).execute()
+                    (
+                        client.table("investigations")
+                        .update({"report": safe_report})
+                        .eq("id", investigation_id)
+                        .eq("user_id", normalized_user_id)
+                        .execute()
+                    )
                 except Exception as exc:
                     logger.warning("Failed to attach media_storage metadata (%s).", type(exc).__name__)
 
@@ -188,8 +202,9 @@ def save_investigation(
         return None
 
 
-def list_investigations(limit: int = 20) -> List[Dict[str, Any]]:
-    """Retrieve recent investigations ordered by created_at descending."""
+def list_investigations(user_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+    """Retrieve recent investigations owned by user_id ordered by created_at descending."""
+    normalized_user_id = str(uuid.UUID(str(user_id)))
     client = get_supabase_client()
     if client is None:
         raise RuntimeError("Database persistence is not configured or unavailable.")
@@ -197,40 +212,50 @@ def list_investigations(limit: int = 20) -> List[Dict[str, Any]]:
     bounded = max(1, min(int(limit), 100))
     res = (
         client.table("investigations")
-        .select("id, filename, media_type, status, result, created_at")
+        .select("id, user_id, filename, media_type, status, result, created_at")
+        .eq("user_id", normalized_user_id)
         .order("created_at", desc=True)
         .limit(bounded)
         .execute()
     )
-    return list(res.data or [])
+    return [row for row in (res.data or []) if row.get("user_id") == normalized_user_id]
 
 
-def get_investigation_by_id(investigation_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieve a single investigation record by UUID."""
+def get_investigation_by_id(investigation_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve a single investigation record by UUID only if owned by user_id."""
     uuid.UUID(investigation_id)  # Raises ValueError for invalid UUIDs
+    normalized_user_id = str(uuid.UUID(str(user_id)))
     client = get_supabase_client()
     if client is None:
         raise RuntimeError("Database persistence is not configured or unavailable.")
 
     res = (
         client.table("investigations")
-        .select("id, filename, media_type, status, result, report, created_at")
+        .select("id, user_id, filename, media_type, status, result, report, created_at")
         .eq("id", investigation_id)
+        .eq("user_id", normalized_user_id)
         .limit(1)
         .execute()
     )
     if res.data:
-        return res.data[0]
+        row = res.data[0]
+        if row.get("user_id") == normalized_user_id:
+            return row
     return None
 
 
-def append_source_to_investigation(investigation_id: str, source_match: Dict[str, Any]) -> bool:
+def append_source_to_investigation(
+    investigation_id: str,
+    user_id: str,
+    source_match: Dict[str, Any],
+) -> bool:
     """
-    Append a SourceMatch entry to an existing investigation's report JSONB in Supabase.
+    Append a SourceMatch entry to an existing investigation owned by user_id.
     Returns True if persisted, False otherwise (never raises).
     """
     try:
         uuid.UUID(investigation_id)
+        normalized_user_id = str(uuid.UUID(str(user_id)))
     except ValueError:
         return False
 
@@ -239,7 +264,7 @@ def append_source_to_investigation(investigation_id: str, source_match: Dict[str
         return False
 
     try:
-        existing = get_investigation_by_id(investigation_id)
+        existing = get_investigation_by_id(investigation_id, user_id=normalized_user_id)
         if not existing or not isinstance(existing.get("report"), dict):
             return False
 
@@ -248,7 +273,13 @@ def append_source_to_investigation(investigation_id: str, source_match: Dict[str
         sources.append(_to_json_safe(source_match))
         report["sources"] = sources
 
-        client.table("investigations").update({"report": report}).eq("id", investigation_id).execute()
+        (
+            client.table("investigations")
+            .update({"report": report})
+            .eq("id", investigation_id)
+            .eq("user_id", normalized_user_id)
+            .execute()
+        )
         return True
     except Exception as exc:
         logger.warning("Failed to append source match to Supabase (%s).", type(exc).__name__)

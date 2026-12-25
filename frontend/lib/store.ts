@@ -1,6 +1,7 @@
 'use client'
 
 import { useSyncExternalStore } from 'react'
+import { getConfiguredBackendUrl, resolveSafeBackendUrl } from './backend-url'
 import type { Investigation } from './types'
 
 /**
@@ -22,7 +23,7 @@ export interface TruvionSettings {
 }
 
 const defaultSettings: TruvionSettings = {
-  apiUrl: process.env.NEXT_PUBLIC_TRUVION_API_URL ?? 'http://127.0.0.1:8000',
+  apiUrl: getConfiguredBackendUrl(),
   retentionHours: 24,
   allowExternalProcessing: false,
   defaultMode: 'local',
@@ -44,7 +45,14 @@ function load() {
     const raw = window.sessionStorage.getItem(STORAGE_KEY)
     if (raw) investigations = JSON.parse(raw) as Investigation[]
     const rawSettings = window.sessionStorage.getItem(SETTINGS_KEY)
-    if (rawSettings) settings = { ...defaultSettings, ...JSON.parse(rawSettings) }
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings) as Partial<TruvionSettings>
+      settings = {
+        ...defaultSettings,
+        ...parsed,
+        apiUrl: resolveSafeBackendUrl(parsed.apiUrl),
+      }
+    }
   } catch {
     investigations = []
   }
@@ -122,7 +130,9 @@ export const settingsStore = {
   },
   set(patch: Partial<TruvionSettings>) {
     load()
-    settings = { ...settings!, ...patch }
+    const nextApiUrl =
+      patch.apiUrl !== undefined ? resolveSafeBackendUrl(patch.apiUrl) : resolveSafeBackendUrl(settings!.apiUrl)
+    settings = { ...settings!, ...patch, apiUrl: nextApiUrl }
     pruneExpired()
     emit()
   },

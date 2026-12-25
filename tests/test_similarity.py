@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from backend import db
+from backend.auth import get_current_user_id
 from backend.main import app
 from forensic_tools.similarity import SIMILARITY_LIMITATION, compare_images
 
@@ -79,6 +80,8 @@ class TestLocalSimilarity(unittest.TestCase):
 
 class TestCompareReferenceAPIAndPersistence(unittest.TestCase):
     def setUp(self):
+        app.dependency_overrides[get_current_user_id] = lambda: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        self.addCleanup(app.dependency_overrides.clear)
         self.client = TestClient(app)
         self.img_bytes = _make_patterned_image(128, 128, "a")
 
@@ -127,7 +130,7 @@ class TestCompareReferenceAPIAndPersistence(unittest.TestCase):
             "id": "11111111-1111-1111-1111-111111111111",
             "report": {"filename": "inv.png", "status": "analysis_complete"},
         }
-        mock_client.table.return_value.update.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[{}])
+        mock_client.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[{}])
 
         with (
             patch("backend.db.get_supabase_client", return_value=mock_client),
@@ -135,6 +138,7 @@ class TestCompareReferenceAPIAndPersistence(unittest.TestCase):
         ):
             ok = db.append_source_to_investigation(
                 "11111111-1111-1111-1111-111111111111",
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                 {"id": "src-1", "title": "User-Supplied Reference (Visually Similar)"},
             )
 

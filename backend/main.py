@@ -5,11 +5,12 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from inference.image_predictor import ImagePredictor
 
+from backend.auth import get_current_user_id
 from backend.db import (
     SIGNED_URL_EXPIRES_SECONDS,
     append_source_to_investigation,
@@ -105,9 +106,9 @@ def _get_cors_origins() -> list[str]:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_cors_origins(),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -132,7 +133,11 @@ def health_check(request: Request):
 
 
 @app.post("/api/analyze/image")
-async def analyze_image(request: Request, file: UploadFile = File(...)):
+async def analyze_image(
+    request: Request,
+    file: UploadFile = File(...),
+    user_id: str = Depends(get_current_user_id),
+):
     """Analyze an uploaded image using the official DeepGuard ImagePredictor."""
     predictor: Optional[ImagePredictor] = getattr(request.app.state, "predictor", None)
     if predictor is None and not is_low_memory_mode():
@@ -179,12 +184,16 @@ async def analyze_image(request: Request, file: UploadFile = File(...)):
         ai_detector=ai_detector,
     )
     mime = _infer_mime_type(filename, file.content_type, "image/jpeg")
-    save_investigation("image", result, media_bytes=image_bytes, mime_type=mime)
+    save_investigation("image", result, user_id=user_id, media_bytes=image_bytes, mime_type=mime)
     return result
 
 
 @app.post("/api/analyze/video")
-async def analyze_video(request: Request, file: UploadFile = File(...)):
+async def analyze_video(
+    request: Request,
+    file: UploadFile = File(...),
+    user_id: str = Depends(get_current_user_id),
+):
     """Analyze representative sampled frames of an uploaded video."""
     predictor: Optional[ImagePredictor] = getattr(request.app.state, "predictor", None)
     if predictor is None and not is_low_memory_mode():
@@ -232,15 +241,18 @@ async def analyze_video(request: Request, file: UploadFile = File(...)):
         ) from exc
 
     mime = _infer_mime_type(filename, file.content_type, "video/mp4")
-    save_investigation("video", result, media_bytes=video_bytes, mime_type=mime)
+    save_investigation("video", result, user_id=user_id, media_bytes=video_bytes, mime_type=mime)
     return result
 
 
 @app.get("/api/investigations")
-def get_investigations(limit: int = Query(default=20, ge=1, le=100)):
-    """Retrieve recent persisted investigations from Supabase."""
+def get_investigations(
+    limit: int = Query(default=20, ge=1, le=100),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Retrieve recent persisted investigations from Supabase for the authenticated user."""
     try:
-        items = list_investigations(limit=limit)
+        items = list_investigations(user_id=user_id, limit=limit)
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -250,10 +262,13 @@ def get_investigations(limit: int = Query(default=20, ge=1, le=100)):
 
 
 @app.get("/api/investigations/{investigation_id}")
-def get_investigation(investigation_id: str):
-    """Retrieve a single persisted investigation by UUID."""
+def get_investigation(
+    investigation_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Retrieve a single persisted investigation by UUID if owned by the authenticated user."""
     try:
-        item = get_investigation_by_id(investigation_id)
+        item = get_investigation_by_id(investigation_id, user_id=user_id)
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -283,10 +298,13 @@ def get_investigation(investigation_id: str):
 
 
 @app.get("/api/investigations/{investigation_id}/media")
-def get_investigation_media(investigation_id: str):
+def get_investigation_media(
+    investigation_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
     """Generate a fresh short-lived signed URL for an investigation's stored media."""
     try:
-        item = get_investigation_by_id(investigation_id)
+        item = get_investigation_by_id(investigation_id, user_id=user_id)
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -355,6 +373,7 @@ async def compare_reference_image(
     source_url: Optional[str] = Form(default=None),
     publisher: Optional[str] = Form(default=None),
     published_at: Optional[str] = Form(default=None),
+    user_id: str = Depends(get_current_user_id),
 ):
     """
     Compare an investigation image against a user-supplied reference image using
@@ -405,7 +424,11 @@ async def compare_reference_image(
 
     persisted = False
     if investigation_id and investigation_id.strip():
-        persisted = append_source_to_investigation(investigation_id.strip(), source_match)
+        persisted = append_source_to_investigation(
+            investigation_id.strip(),
+            user_id=user_id,
+            source_match=source_match,
+        )
 
     return {
         "success": True,

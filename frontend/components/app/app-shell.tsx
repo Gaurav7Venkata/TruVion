@@ -1,11 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
-import { useState } from 'react'
-import { FilePlus2, FileText, History, LayoutDashboard, Menu, Settings, X } from 'lucide-react'
+import { usePathname, useRouter } from 'next/navigation'
+import { useEffect, useState } from 'react'
+import { FilePlus2, FileText, History, LayoutDashboard, LogOut, Menu, Settings, X } from 'lucide-react'
 import { Logo } from '@/components/truvion/logo'
-import { useInvestigations, useSettings } from '@/lib/store'
+import { investigationStore, useInvestigations, useSettings } from '@/lib/store'
+import { getSupabaseBrowserClient } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 
 const NAV = [
@@ -63,6 +64,58 @@ function ConnectionStatus() {
   )
 }
 
+function AccountFooter({ onSignOut }: { onSignOut?: () => void }) {
+  const router = useRouter()
+  const [email, setEmail] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
+
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient()
+    if (!supabase) return
+    void supabase.auth.getSession().then(({ data }) => {
+      setEmail(data.session?.user?.email ?? null)
+    })
+  }, [])
+
+  async function handleSignOut() {
+    setSigningOut(true)
+    try {
+      const supabase = getSupabaseBrowserClient()
+      if (supabase) {
+        await supabase.auth.signOut()
+      }
+      investigationStore.clear()
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem('truvion.investigations.v1')
+      }
+      onSignOut?.()
+      router.replace('/login')
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <ConnectionStatus />
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs">
+        <span className="truncate text-muted-foreground" title={email ?? undefined}>
+          {email ?? 'Signed in'}
+        </span>
+        <button
+          type="button"
+          disabled={signingOut}
+          onClick={() => void handleSignOut()}
+          className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground transition-colors hover:text-primary disabled:opacity-50"
+        >
+          <LogOut className="size-3.5" aria-hidden="true" />
+          {signingOut ? 'Signing out…' : 'Sign out'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   return (
@@ -71,7 +124,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <Logo href="/" className="px-2 pt-2" />
         <NavLinks />
         <div className="mt-auto">
-          <ConnectionStatus />
+          <AccountFooter />
         </div>
       </aside>
 
@@ -98,7 +151,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               <NavLinks onNavigate={() => setOpen(false)} />
               <div className="mt-auto">
-                <ConnectionStatus />
+                <AccountFooter onSignOut={() => setOpen(false)} />
               </div>
             </div>
           </div>
